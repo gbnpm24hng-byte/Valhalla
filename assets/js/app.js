@@ -142,7 +142,15 @@
     circuitView: null,
     circuitTimers: {},
     circuitDrafts: {},
-    circuitNotice: ''
+    circuitNotice: '',
+    // v0.9.63 · "✓ Como lo planeado": guardados sin RIR que el cierre de ronda pregunta
+    // ([{ clientId, planExerciseId, decision, proposedWeight, rir, manual }]), el "Deshacer" de
+    // 8 segundos ({ token, expiresAt, text, result, … } o null), "Eliminar" esperando el sí
+    // ('alumno::ejercicio' o '') y el alumno al que bajar en la lista después de un toque.
+    quickRir: [],
+    undo: null,
+    deleteAsk: '',
+    listScrollTo: ''
   };
   // Cuenta dueña del borrador (el borrador queda ligado a ella) y si ya se revisó al abrir.
   let groupDraftOwner = '';
@@ -1276,6 +1284,15 @@
   // Ejercicio del plan ya confirmado en la fecha (evita duplicar al confirmar dos veces).
   // B3.4: si tiene series del alumno sin revisar, todavía no está confirmado.
   function findConfirmedGroupExercise(clientId, planExerciseId) {
+    // v0.9.63: mientras se corrige ("Corregir"), el ejercicio vuelve a estar abierto.
+    if (findCorrectingGroupExercise(clientId, planExerciseId)) {
+      return null;
+    }
+    return findSavedGroupExercise(clientId, planExerciseId);
+  }
+
+  // Lo guardado en la fecha (esté o no abierto para corregir).
+  function findSavedGroupExercise(clientId, planExerciseId) {
     for (const session of getTrainingSessionsByClient(clientId)) {
       if (!session.groupSessionId || session.date !== groupSessionUi.sessionDate) {
         continue;
@@ -1283,6 +1300,25 @@
       const exercise = getSessionExercises(session).find((item) => item.programExerciseId === planExerciseId);
       if (exercise) {
         return coachSetsApi?.hasUnreviewedStudentSets(exercise) ? null : { session, exercise };
+      }
+    }
+    return null;
+  }
+
+  // v0.9.63: ejercicio guardado que se está corrigiendo ({ session, exercise }) o null. Lo marca el
+  // borrador (correcting = id del ejercicio de la sesión), así sobrevive a recargar la página.
+  function findCorrectingGroupExercise(clientId, planExerciseId) {
+    const exerciseId = groupSessionUi.drafts[`${clientId}::${planExerciseId}`]?.correcting;
+    if (!exerciseId) {
+      return null;
+    }
+    for (const session of getTrainingSessionsByClient(clientId)) {
+      if (session.date !== groupSessionUi.sessionDate) {
+        continue;
+      }
+      const exercise = getSessionExercises(session).find((item) => item.id === exerciseId && item.programExerciseId === planExerciseId);
+      if (exercise) {
+        return { session, exercise };
       }
     }
     return null;
@@ -1947,14 +1983,15 @@
 
   function renderGroupExerciseRow(clientId, client, context, planExercise, index) {
     const confirmed = findConfirmedGroupExercise(clientId, planExercise.id);
+    const correcting = !confirmed && Boolean(findCorrectingGroupExercise(clientId, planExercise.id));
     const pid = escapeHtml(planExercise.id);
     const attrs = `data-client-id="${escapeHtml(clientId)}" data-plan-exercise-id="${pid}"`;
     const picker = groupSessionUi.picker;
     const pickerHere = picker && picker.clientId === clientId && picker.mode === 'replace' && picker.targetExerciseId === planExercise.id;
     const onlyToday = planExercise.overrideScope === 'today';
-    const tag = planExercise.overrideId
+    const tag = `${correcting ? '<span class="tag warn" data-group-correcting>Corrigiendo lo guardado</span>' : ''}${planExercise.overrideId
       ? `<span class="tag ${onlyToday ? 'warn' : 'ok'} group-override-tag">${onlyToday ? 'Solo hoy' : `Solo para ${escapeHtml(getClientFirstName(client))}`}</span>${renderGroupReasonTag(planExercise)}`
-      : '';
+      : ''}`;
     const lastFound = findLastGroupPerformance(clientId, planExercise, groupSessionUi.sessionDate);
     const lastTime = formatLastGroupPerformance(lastFound);
     const heading = `
@@ -1970,7 +2007,7 @@
       <div class="group-change-actions">
         ${renderGroupHowToButton(planExercise, 'ghost small')}
         ${comment.button}
-        <button class="ghost small group-change-btn" type="button" data-group-change ${attrs}>Cambiar ejercicio</button>
+        ${correcting ? '' : `<button class="ghost small group-change-btn" type="button" data-group-change ${attrs}>Cambiar ejercicio</button>`}
         ${planExercise.overrideId ? `<button class="ghost small group-revert-btn" type="button" data-group-revert="${escapeHtml(planExercise.overrideId)}" ${attrs}>Quitar cambio</button>` : ''}
       </div>`;
     if (pickerHere) {
@@ -1985,6 +2022,7 @@
         <div class="group-exercise group-exercise--done" data-group-exercise="${pid}">
           ${heading}
           <p class="group-saved">Guardado: ${escapeHtml(getClientFirstName(client))}, ${escapeHtml(confirmed.exercise.exerciseName || planExercise.exerciseName || 'Ejercicio')}.${onlyToday || isTimedExercise(planExercise) ? '' : ` Próxima sesión: ${Number(planExercise.targetWeight || 0)} kg`}</p>
+          ${renderGroupSavedActions(clientId, planExercise, attrs, false)}
           ${changeButton}
         </div>`;
     }
@@ -2026,15 +2064,49 @@
           <button class="secondary small" type="button" data-group-set-remove ${attrs} ${draft.setCount <= 1 ? 'disabled' : ''}>− serie</button>
           <button class="secondary small" type="button" data-group-set-add ${attrs} ${draft.setCount >= GROUP_MAX_SETS ? 'disabled' : ''}>+ serie</button>
         </div>
+        ${correcting ? '' : `<button class="primary group-plan-btn" type="button" data-gv-plan ${attrs}>✓ Como lo planeado</button>`}
         ${nextSession}
         <div class="group-confirm-row">
           ${onlyToday || timedRow ? '' : `<label>Próxima sesión · ${escapeHtml(planExercise.exerciseName || 'Ejercicio')}<input type="text" inputmode="decimal" autocomplete="off" data-group-field="proposedWeight" ${attrs} value="${escapeHtml(draft.proposedWeight)}">kg</label>`}
           <div class="group-confirm-action">
-            <button class="primary" type="button" data-group-confirm="${escapeHtml(clientId)}" data-plan-exercise-id="${pid}">Confirmar</button>
+            ${correcting
+              ? renderGroupCorrectActions(attrs, false)
+              : `<button class="primary" type="button" data-group-confirm="${escapeHtml(clientId)}" data-plan-exercise-id="${pid}">Confirmar</button>`}
             <p class="group-confirm-error${draft.error ? '' : ' hidden'}" role="alert">${escapeHtml(draft.error)}</p>
           </div>
         </div>
         ${changeButton}
+      </div>`;
+  }
+
+  // v0.9.63: "Corregir" y "Eliminar" de un ejercicio guardado (Eliminar pregunta antes).
+  function renderGroupSavedActions(clientId, planExercise, attrs, chip) {
+    const cls = chip ? 'gv-chip' : 'secondary small';
+    if (groupSessionUi.deleteAsk === `${clientId}::${planExercise.id}`) {
+      const hasStudent = (findSavedGroupExercise(clientId, planExercise.id)?.exercise.sets || []).some(isGroupStudentOrigin);
+      return `
+        <div class="notice warn gv-delete-ask" data-group-delete-ask role="alert">
+          <p><strong>¿Eliminar ${escapeHtml(planExercise.exerciseName || 'Ejercicio')} de ${escapeHtml(getGroupShortName(clientId))}?</strong></p>
+          <p class="meta">Se borra lo guardado hoy de este ejercicio y el peso objetivo vuelve al de antes.${hasStudent ? ' Lo que anotó desde su app se queda.' : ''}</p>
+          <div class="group-draft-actions">
+            <button class="danger small" type="button" data-group-delete-yes ${attrs}>Sí, eliminar</button>
+            <button class="secondary small" type="button" data-group-delete-no>Cancelar</button>
+          </div>
+        </div>`;
+    }
+    return `
+      <div class="gv-saved-actions" data-group-saved-actions>
+        <button class="${cls}" type="button" data-group-correct ${attrs}>Corregir</button>
+        <button class="${cls} gv-delete-btn" type="button" data-group-delete ${attrs}>Eliminar</button>
+      </div>`;
+  }
+
+  // v0.9.63: corrigiendo: "Guardar corrección" (mismo camino que confirmar) y "Cancelar corrección".
+  function renderGroupCorrectActions(attrs, chip) {
+    return `
+      <div class="gv-correct-actions" data-group-correct-actions>
+        <button class="${chip ? 'gv-done' : 'primary'}" type="button" data-group-correct-save ${attrs}>Guardar corrección</button>
+        <button class="${chip ? 'gv-chip' : 'secondary small'}" type="button" data-group-correct-cancel ${attrs}>Cancelar corrección</button>
       </div>`;
   }
 
@@ -2163,21 +2235,19 @@
   }
 
   // Gris de una serie: lo de la última vez; si no hay, la serie anterior de hoy; si no, el objetivo.
-  function getGroupSetGhost(draft, planExercise, lastSets, n) {
-    const last = lastSets[n - 1] || {};
-    const previous = n > 1 ? { weight: draft[`s${n - 1}Weight`], reps: draft[`s${n - 1}Reps`], seconds: draft[`s${n - 1}Seconds`] } : {};
-    const repMin = Number(planExercise.repMin ?? planExercise.repRangeMin);
-    const pick = (...values) => {
-      const value = values.find((item) => groupRoundApi.parseNumber(item) !== null);
-      return value === undefined ? '' : String(groupRoundApi.parseNumber(value));
-    };
-    if (isTimedExercise(planExercise)) {
-      return { seconds: pick(last.seconds, previous.seconds, planExercise.durationSeconds) };
-    }
+  // v0.9.63: la regla vive en group-round-core.js (ghostFor); "✓ Como lo planeado" usa la misma.
+  function getGroupGhostPlan(planExercise, lastSets) {
     return {
-      weight: pick(last.weight, previous.weight, planExercise.targetWeight),
-      reps: pick(last.reps, previous.reps, Number.isFinite(repMin) && repMin > 0 ? repMin : '')
+      timed: isTimedExercise(planExercise),
+      lastSets,
+      targetWeight: planExercise.targetWeight,
+      repMin: planExercise.repMin ?? planExercise.repRangeMin,
+      durationSeconds: planExercise.durationSeconds
     };
+  }
+
+  function getGroupSetGhost(draft, planExercise, lastSets, n) {
+    return groupRoundApi.ghostFor(draft, n, getGroupGhostPlan(planExercise, lastSets));
   }
 
   // Series del ejercicio actual de cada alumno, en el orden de la barra. active = está haciendo
@@ -2307,6 +2377,8 @@
       }
     }
     const prefix = `${clientId}::`;
+    cancelGroupCorrections(clientId);
+    groupSessionUi.quickRir = (groupSessionUi.quickRir || []).filter((item) => item.clientId !== clientId);
     Object.keys(groupSessionUi.drafts).filter((key) => key.startsWith(prefix)).forEach((key) => delete groupSessionUi.drafts[key]);
     Object.keys(groupSessionUi.circuitDrafts || {}).filter((key) => key.startsWith(prefix)).forEach((key) => delete groupSessionUi.circuitDrafts[key]);
     ['focus', 'moreOpen', 'history', 'clientNotices', 'openClients'].forEach((name) => {
@@ -2457,15 +2529,16 @@
     const index = getGroupFocusIndex(clientId, exercises);
     const planExercise = exercises[index];
     const confirmed = findConfirmedGroupExercise(clientId, planExercise.id);
+    const correcting = !confirmed && Boolean(findCorrectingGroupExercise(clientId, planExercise.id));
     const cid = escapeHtml(clientId);
     const pid = escapeHtml(planExercise.id);
     const attrs = `data-client-id="${cid}" data-plan-exercise-id="${pid}"`;
     const picker = groupSessionUi.picker;
     const pickerHere = picker && picker.clientId === clientId && picker.mode === 'replace' && picker.targetExerciseId === planExercise.id;
     const onlyToday = planExercise.overrideScope === 'today';
-    const tag = planExercise.overrideId
+    const tag = `${correcting ? '<span class="tag warn" data-group-correcting>Corrigiendo lo guardado</span>' : ''}${planExercise.overrideId
       ? `<span class="tag ${onlyToday ? 'warn' : 'ok'} group-override-tag">${onlyToday ? 'Solo hoy' : `Solo para ${escapeHtml(getClientFirstName(client))}`}</span>${renderGroupReasonTag(planExercise)}`
-      : '';
+      : ''}`;
     const { found: lastFound, sets: lastSets } = getGroupLastSets(clientId, planExercise);
     const draft = confirmed || pickerHere ? null : getResolvedGroupDraft(clientId, context, planExercise);
     const studentLogged = renderGroupStudentLogged(client, draft ? getGroupStudentPrefill(clientId, context, planExercise) : null);
@@ -2529,7 +2602,7 @@
     const links = `
       <div class="gv-links">
         ${renderGroupHowToButton(planExercise, 'gv-link')}
-        ${confirmed ? '' : `<button class="gv-link" type="button" data-group-change ${attrs}>Cambiar ejercicio</button>`}
+        ${confirmed || correcting ? '' : `<button class="gv-link" type="button" data-group-change ${attrs}>Cambiar ejercicio</button>`}
         ${editingComment ? '' : `<button class="gv-link" type="button" data-group-comment-open ${attrs}>Comentario</button>`}
         <button class="gv-link gv-more${moreHasData ? ' has-data' : ''}" type="button" data-group-more data-client-id="${cid}" aria-expanded="${moreOpen}" aria-label="Más opciones${moreHasData ? ' (tiene datos)' : ''}">⋯</button>
         <button class="gv-link" type="button" data-gv-round-open>Cerrar ronda</button>
@@ -2542,6 +2615,8 @@
         <div class="group-exercise group-exercise--compact group-exercise--done gv-exercise" data-group-exercise="${pid}">
           ${nav}
           <p class="group-saved">Guardado: ${escapeHtml(getClientFirstName(client))}, ${escapeHtml(confirmed.exercise.exerciseName || planExercise.exerciseName || 'Ejercicio')}.${onlyToday || timed ? '' : ` Próxima sesión: ${escapeHtml(groupRoundApi.formatNumber(planExercise.targetWeight || 0))} kg`}</p>
+          <p class="gv-saved-sets" data-gv-saved-sets>${escapeHtml(groupRoundApi.summarizeSets(groupRoundApi.draftEntries({ ...groupRoundApi.draftFromSets(confirmed.exercise.sets, { timed }), measure: timed ? 'time' : undefined })) || '')}</p>
+          ${renderGroupSavedActions(clientId, planExercise, attrs, true)}
           ${renderGroupDoneButton(clientId, states, null, attrs)}
           ${links}
         </div>`;
@@ -2573,6 +2648,8 @@
     return `
       <div class="group-exercise group-exercise--compact gv-exercise" data-group-exercise="${pid}">
         ${nav}
+        ${correcting ? '' : `<button class="gv-done gv-plan" type="button" data-gv-plan ${attrs}>✓ Como lo planeado</button>`}
+        <p class="group-confirm-error${draft.error ? '' : ' hidden'}" role="alert">${escapeHtml(draft.error)}</p>
         ${boxes}
         <div class="gv-sets">
           ${timed
@@ -2584,8 +2661,9 @@
           ${lastSets.length ? `<button class="gv-chip" type="button" data-group-repeat-last ${attrs}>↺ Repetir última vez</button>` : ''}
           <button class="gv-chip" type="button" data-group-set-add ${attrs} ${draft.setCount >= GROUP_MAX_SETS ? 'disabled' : ''}>+ serie</button>
         </div>
-        <p class="group-confirm-error${draft.error ? '' : ' hidden'}" role="alert">${escapeHtml(draft.error)}</p>
-        ${renderGroupDoneButton(clientId, states, progress, attrs, context.day, planExercise)}
+        ${correcting
+          ? renderGroupCorrectActions(attrs, true)
+          : renderGroupDoneButton(clientId, states, progress, attrs, context.day, planExercise).replace('class="gv-done"', 'class="gv-done gv-done--set"')}
         ${links}
       </div>`;
   }
@@ -3022,13 +3100,16 @@
           && groupRoundApi.setProgress(getResolvedGroupDraft(item.clientId, context, member)).done > 0)
         .map((member) => ({ clientId: item.clientId, planExerciseId: member.id }));
     });
-    if (!items.length) {
+    // v0.9.63: también los guardados con "✓ Como lo planeado" que esperan su RIR.
+    const quick = getGroupQuickRirRows();
+    if (!items.length && !quick.length) {
       groupSessionUi.message = 'Todavía no hay series anotadas para cerrar la ronda.';
       return false;
     }
+    const quickClients = new Set(quick.map((entry) => entry.item.clientId));
     groupSessionUi.round = {
       items,
-      skipped: states.filter((item) => item.active && item.done === 0).map((item) => item.clientId),
+      skipped: states.filter((item) => item.active && item.done === 0 && !quickClients.has(item.clientId)).map((item) => item.clientId),
       ask: false
     };
     groupSessionUi.message = '';
@@ -3041,6 +3122,18 @@
       return null;
     }
     return { ...row, draft: getResolvedGroupDraft(item.clientId, row, row.planExercise), stored: getGroupDraft(item.clientId, row.planExercise) };
+  }
+
+  // v0.9.63: guardados con "✓ Como lo planeado" que esperan su RIR (y que siguen guardados).
+  function getGroupQuickRirRows() {
+    return (groupSessionUi.quickRir || []).map((item) => {
+      if (!groupSessionUi.selectedClientIds.includes(item.clientId)) {
+        return null;
+      }
+      const row = findGroupPlanExercise(item.clientId, item.planExerciseId);
+      const saved = row ? findConfirmedGroupExercise(item.clientId, item.planExerciseId) : null;
+      return saved ? { item, planExercise: row.planExercise, saved } : null;
+    }).filter(Boolean);
   }
 
   function groupRoundHasRir(draft) {
@@ -3114,13 +3207,39 @@
         </div>
       </div>` : '';
     const skipped = (round.skipped || []).filter((clientId) => groupSessionUi.selectedClientIds.includes(clientId));
+    // v0.9.63: los de "✓ Como lo planeado" ya están guardados; el RIR es opcional (sin él, Mantener).
+    const quick = getGroupQuickRirRows();
+    const quickHtml = quick.map(({ item, planExercise, saved }) => {
+      const attrs = `data-client-id="${escapeHtml(item.clientId)}" data-plan-exercise-id="${escapeHtml(planExercise.id)}"`;
+      const rirButtons = [0, 1, 2, 3].map((value) => {
+        const pressed = item.rir !== null && item.rir !== undefined && (value === 3 ? item.rir >= 3 : item.rir === value);
+        return `<button class="gv-rir${pressed ? ' is-on' : ''}" type="button" data-gv-quick-rir="${value}" ${attrs} aria-pressed="${pressed}" aria-label="RIR ${value === 3 ? '3 o más' : value}">${value === 3 ? '3+' : value}</button>`;
+      }).join('');
+      const decision = !item.decision
+        ? '<span class="gv-only-today">Solo hoy</span>'
+        : `<button class="gv-decision gv-decision--${escapeHtml(item.decision)}" type="button" data-gv-quick-decision ${attrs} aria-label="Decisión: ${escapeHtml(decisionLabels[item.decision] || '')}. Toca para cambiar">${escapeHtml(decisionLabels[item.decision] || '—')} ${escapeHtml(groupRoundApi.formatNumber(item.proposedWeight))}</button>`;
+      return `
+        <div class="gv-round-row gv-round-row--quick" data-gv-quick-row="${escapeHtml(item.clientId)}">
+          <div class="gv-round-who">
+            <strong>${escapeHtml(getGroupShortName(item.clientId))}</strong>
+            <span class="gv-round-ex">${escapeHtml(planExercise.exerciseName || 'Ejercicio')}</span>
+            <span class="gv-round-summary" data-gv-round-summary>${escapeHtml(groupRoundApi.summarizeSets(groupRoundApi.draftEntries(groupRoundApi.draftFromSets(saved.exercise.sets))) || '—')} · guardado</span>
+          </div>
+          <div class="gv-round-controls">
+            <div class="gv-rirs" role="group" aria-label="Repeticiones que le quedaban">${rirButtons}</div>
+            ${decision}
+          </div>
+        </div>`;
+    }).join('');
+    const saveLabel = rows.length ? `Guardar los ${rows.length} · cada uno a su siguiente` : 'Listo · siguiente ronda';
     return `
       <div class="gv-round" data-gv-round>
         <h2 class="gv-round-title">¿CUÁNTAS LES QUEDABAN?</h2>
         ${skipped.length ? `<p class="meta" data-gv-round-skipped>Sin series anotadas: ${escapeHtml(joinGroupNames(skipped.map(getGroupShortName)))} (siguen en su ejercicio).</p>` : ''}
-        <div class="gv-round-rows">${rowsHtml}</div>
+        ${quick.length ? '<p class="meta" data-gv-quick-note>Los de "Como lo planeado" ya están guardados. Si no tocas el RIR, queda Mantener.</p>' : ''}
+        <div class="gv-round-rows">${rowsHtml}${quickHtml}</div>
         ${ask}
-        <button class="gv-done" type="button" data-gv-round-save ${rows.length ? '' : 'disabled'}>Guardar los ${rows.length} · cada uno a su siguiente</button>
+        <button class="gv-done" type="button" data-gv-round-save ${rows.length || quick.length ? '' : 'disabled'}>${escapeHtml(saveLabel)}</button>
         <button class="gv-link gv-round-back" type="button" data-gv-round-back>Volver a las series</button>
       </div>`;
   }
@@ -3195,6 +3314,8 @@
     const savedText = savedClients.length ? `✓ Guardado: ${joinGroupNames(savedClients.map(getGroupShortName))}.` : '';
     if (!groupSessionUi.round.items.length) {
       groupSessionUi.round = null;
+      // v0.9.63: los de "Como lo planeado" sin RIR quedan en Mantener (ya están guardados).
+      groupSessionUi.quickRir = [];
       groupSessionUi.activeClientId = groupSessionUi.selectedClientIds[0] || '';
     }
     groupSessionUi.message = savedText;
@@ -3363,6 +3484,67 @@
     }
     if (button('[data-gv-round-back]')) {
       groupSessionUi.round = null;
+      // v0.9.63: los de "Como lo planeado" sin RIR quedan en Mantener.
+      groupSessionUi.quickRir = [];
+      renderTrainingGroupMode();
+      return true;
+    }
+    // ---- v0.9.63 ----
+    const planButton = button('[data-gv-plan]');
+    if (planButton) {
+      quickConfirmGroupExercise(planButton.getAttribute('data-client-id'), planButton.getAttribute('data-plan-exercise-id'));
+      return true;
+    }
+    if (button('[data-gv-undo]')) {
+      undoGroupQuick();
+      return true;
+    }
+    const quickRirButton = button('[data-gv-quick-rir]');
+    if (quickRirButton) {
+      setGroupQuickRir(quickRirButton.getAttribute('data-client-id'), quickRirButton.getAttribute('data-plan-exercise-id'), Number(quickRirButton.getAttribute('data-gv-quick-rir')));
+      renderTrainingGroupMode();
+      return true;
+    }
+    const quickDecision = button('[data-gv-quick-decision]');
+    if (quickDecision) {
+      cycleGroupQuickDecision(quickDecision.getAttribute('data-client-id'), quickDecision.getAttribute('data-plan-exercise-id'));
+      renderTrainingGroupMode();
+      return true;
+    }
+    const correctButton = button('[data-group-correct]');
+    if (correctButton) {
+      groupSessionUi.message = '';
+      reopenGroupExercise(correctButton.getAttribute('data-client-id'), correctButton.getAttribute('data-plan-exercise-id'));
+      return true;
+    }
+    const correctSave = button('[data-group-correct-save]');
+    if (correctSave) {
+      const clientId = correctSave.getAttribute('data-client-id');
+      const result = confirmGroupExercise(clientId, correctSave.getAttribute('data-plan-exercise-id'), { quick: true, render: false, keepFocus: true });
+      if (result) {
+        groupSessionUi.message = `✓ Corregido: ${getGroupShortName(clientId)}.`;
+      }
+      renderTrainingGroupMode();
+      return true;
+    }
+    const correctCancel = button('[data-group-correct-cancel]');
+    if (correctCancel) {
+      cancelGroupCorrection(correctCancel.getAttribute('data-client-id'), correctCancel.getAttribute('data-plan-exercise-id'));
+      return true;
+    }
+    const deleteButton = button('[data-group-delete]');
+    if (deleteButton) {
+      groupSessionUi.deleteAsk = `${deleteButton.getAttribute('data-client-id')}::${deleteButton.getAttribute('data-plan-exercise-id')}`;
+      renderTrainingGroupMode();
+      return true;
+    }
+    const deleteYes = button('[data-group-delete-yes]');
+    if (deleteYes) {
+      deleteGroupExercise(deleteYes.getAttribute('data-client-id'), deleteYes.getAttribute('data-plan-exercise-id'));
+      return true;
+    }
+    if (button('[data-group-delete-no]')) {
+      groupSessionUi.deleteAsk = '';
       renderTrainingGroupMode();
       return true;
     }
@@ -3513,7 +3695,7 @@
       selectedClientIds: [], sessionDate: getTodayLocalDate(), dateIsManual: false, dayChoices: {}, openClients: {}, drafts: {},
       message: '', picker: null, history: {}, clientNotices: {}, commentEditor: null, draftNotice: '', pendingDraft: null, cancelAsk: false,
       activeClientId: '', focus: {}, moreOpen: {}, clientsOpen: null, round: null, endAsk: null, importNotice: '',
-      circuitView: null, circuitTimers: {}, circuitDrafts: {}, circuitNotice: ''
+      circuitView: null, circuitTimers: {}, circuitDrafts: {}, circuitNotice: '', quickRir: [], undo: null, deleteAsk: '', listScrollTo: ''
     });
     // Los vínculos de alumnos de la cuenta anterior no valen para esta.
     Object.assign(studentLinks, { loaded: false, ownerId: '', byClient: new Map() });
@@ -3567,11 +3749,13 @@
   }
 
   function cancelGroupSession() {
+    // v0.9.63: una corrección abierta vuelve al peso objetivo que tenía (lo guardado sigue igual).
+    cancelGroupCorrections();
     Object.assign(groupSessionUi, {
       selectedClientIds: [], dateIsManual: false, dayChoices: {}, openClients: {}, drafts: {}, picker: null, history: {},
       clientNotices: {}, commentEditor: null, draftNotice: '', cancelAsk: false,
       activeClientId: '', focus: {}, moreOpen: {}, clientsOpen: null, round: null, endAsk: null,
-      circuitView: null, circuitDrafts: {}, circuitNotice: '',
+      circuitView: null, circuitDrafts: {}, circuitNotice: '', quickRir: [], undo: null, deleteAsk: '',
       message: 'Se descartó lo no confirmado. Lo ya confirmado sigue guardado.'
     });
     discardStoredGroupDraft();
@@ -3690,10 +3874,10 @@
       groupSessionUi.openClients[details.getAttribute('data-group-row')] = details.open;
     });
     if (compact) {
-      els.groupSessionRows.innerHTML = importLine + renderGroupDraftBanner() + renderGroupCompact();
+      els.groupSessionRows.innerHTML = importLine + renderGroupDraftBanner() + renderGroupCompact() + renderGroupUndoBar();
       return;
     }
-    els.groupSessionRows.innerHTML = importLine + renderGroupDraftBanner() + renderGroupSessionActions() + groupSessionUi.selectedClientIds.map((clientId, position) => {
+    els.groupSessionRows.innerHTML = importLine + renderGroupDraftBanner() + renderGroupSessionActions() + renderGroupUndoBar() + groupSessionUi.selectedClientIds.map((clientId, position) => {
       const client = getClientById(clientId);
       const name = escapeHtml(client ? getClientDisplayName(client) : 'Alumno');
       const isOpen = groupSessionUi.openClients[clientId] ?? position === 0;
@@ -3957,10 +4141,19 @@
     return session;
   }
 
-  function confirmGroupExercise(clientId, planExerciseId) {
+  // options (v0.9.63): quick = el RIR no es obligatorio y, sin decisión, queda "Mantener"
+  // ("✓ Como lo planeado" y "Corregir"); render = false no redibuja; keepFocus = no mueve la
+  // tarjeta. Devuelve lo necesario para "Deshacer" (o null si no guardó).
+  function confirmGroupExercise(clientId, planExerciseId, options = {}) {
+    const { render = true, keepFocus = false } = options;
+    const redraw = () => {
+      if (render) {
+        renderTrainingGroupMode();
+      }
+    };
     const row = findGroupPlanExercise(clientId, planExerciseId);
     if (!row) {
-      return;
+      return null;
     }
     const { assignment, day, planExercise } = row;
     const stored = getGroupDraft(clientId, planExercise);
@@ -3970,50 +4163,66 @@
     // (se guarda como "solo hoy"); el RIR solo se exige si el programa lo pide.
     const timed = isTimedExercise(planExercise);
     const onlyToday = planExercise.overrideScope === 'today' || timed;
+    // v0.9.63: corrigiendo lo ya guardado, el RIR tampoco es obligatorio (puede no haberlo tenido).
+    const correcting = findCorrectingGroupExercise(clientId, planExercise.id);
+    const quick = Boolean(options.quick || correcting);
     const fail = (message) => {
       stored.error = message;
-      renderTrainingGroupMode();
+      redraw();
+      return null;
     };
     if (findConfirmedGroupExercise(clientId, planExercise.id)) {
-      renderTrainingGroupMode();
-      return;
+      redraw();
+      return null;
     }
     const effective = getGroupDraftEffectiveEntries(draft);
     if (!effective.length) {
-      fail(timed ? 'Registra los segundos de al menos una serie' : 'Registra el peso de al menos una serie');
-      return;
+      return fail(timed ? 'Registra los segundos de al menos una serie' : 'Registra el peso de al menos una serie');
     }
-    if (groupAsksRir(planExercise) && (String(draft.rir ?? '').trim() === '' || !Number.isFinite(Number(draft.rir)))) {
-      fail('Falta el RIR final');
-      return;
+    if (!quick && groupAsksRir(planExercise) && (String(draft.rir ?? '').trim() === '' || !Number.isFinite(Number(draft.rir)))) {
+      return fail('Falta el RIR final');
     }
-    if (!onlyToday && !draft.decision) {
-      fail('Elige Subir, Mantener o Bajar');
-      return;
+    let decision = draft.decision;
+    let proposedText = draft.proposedWeight;
+    if (!onlyToday && !decision && quick) {
+      // Sin RIR contestado: la decisión queda en "Mantener".
+      decision = getGroupSuggestedDecision(draft.rir) || 'keep';
+      proposedText = String(getGroupProposedWeight(planExercise, decision, draft));
     }
-    const proposedWeight = decimalApi.parse(String(draft.proposedWeight ?? ''));
+    if (!onlyToday && !decision) {
+      return fail('Elige Subir, Mantener o Bajar');
+    }
+    const proposedWeight = decimalApi.parse(String(proposedText ?? ''));
     if (!onlyToday && (proposedWeight === null || !Number.isFinite(proposedWeight) || proposedWeight < 0)) {
-      fail('La próxima sesión necesita un peso válido');
-      return;
+      return fail('La próxima sesión necesita un peso válido');
     }
 
     // Primero lo hecho (con el peso objetivo que tenía hoy), después el plan.
     // B3.4: cada serie se compara con la del alumno; lo que cambió o él no registró se
     // escribe en student_sets (solo si el alumno registra sus series).
+    // v0.9.63: al corregir se compara con lo guardado: solo se escribe lo que cambió.
     const coachSets = getCoachSetsTarget(clientId);
-    const studentFound = findGroupStudentExercise(clientId, day.id, planExercise.id);
+    const studentFound = correcting || findGroupStudentExercise(clientId, day.id, planExercise.id);
+    // Para "Deshacer": cómo estaba todo antes de guardar.
+    const previousSets = studentFound ? JSON.parse(JSON.stringify(studentFound.exercise.sets || [])) : [];
+    const groupIdsBefore = new Map(getTrainingSessionsByClient(clientId).map((item) => [item.id, item.groupSessionId || '']));
+    const targetsBefore = snapshotGroupTargets(clientId, assignment);
     const plan = coachSetsApi
       ? coachSetsApi.planConfirm({ previous: studentFound?.exercise.sets || [], confirmed: buildGroupDraftSets(draft, effective), write: Boolean(coachSets.ownerId), mark: coachSets.known })
       : { sets: buildGroupDraftSets(draft, effective), changes: [] };
     const sessionNotes = onlyToday
       ? { decision: 'today', proposedExercise: planExercise.exerciseName }
-      : { decision: draft.decision, proposedWeight, proposedExercise: planExercise.exerciseName };
+      : { decision, proposedWeight, proposedExercise: planExercise.exerciseName };
     let session;
     let performed;
     if (studentFound) {
-      // Se completa el ejercicio que trajo "Traer registros" (no se agrega otro).
+      // Se completa el ejercicio que trajo "Traer registros" o el que se está corrigiendo (no se agrega otro).
       ({ session, exercise: performed } = studentFound);
       performed.sets = plan.sets;
+      if (!correcting) {
+        // El peso objetivo que tenía hoy ("Corregir" y "Eliminar" vuelven a ese).
+        performed.targetWeight = Number(planExercise.targetWeight || 0);
+      }
       if (!session.groupSessionId) {
         session.groupSessionId = getGroupSessionId();
       }
@@ -4023,11 +4232,14 @@
     performed.plannedSets = draft.setCount;
     if (draft.comment) {
       performed.comment = draft.comment;
+    } else if (correcting) {
+      delete performed.comment;
     }
+    const coachBase = {
+      ownerId: coachSets.ownerId, clientId, assignmentId: assignment.id, sessionDate: groupSessionUi.sessionDate, dayId: day.id, exerciseId: planExercise.id
+    };
     if (plan.changes.length) {
-      queueCoachSets(coachSets.ownerId, {
-        ownerId: coachSets.ownerId, clientId, assignmentId: assignment.id, sessionDate: groupSessionUi.sessionDate, dayId: day.id, exerciseId: planExercise.id
-      }, plan.changes);
+      queueCoachSets(coachSets.ownerId, coachBase, plan.changes);
     }
 
     // Nuevo peso objetivo en el programa de ESTE alumno: su asignación y sus cambios
@@ -4059,8 +4271,496 @@
     delete groupSessionUi.drafts[`${clientId}::${planExercise.id}`];
     groupSessionUi.message = '';
     // Vista compacta: la tarjeta pasa sola al siguiente ejercicio pendiente del alumno.
-    advanceGroupFocus(clientId, row.exercises.findIndex((exercise) => exercise.id === planExercise.id));
+    if (!keepFocus) {
+      advanceGroupFocus(clientId, row.exercises.findIndex((exercise) => exercise.id === planExercise.id));
+    }
+    redraw();
+    return {
+      clientId,
+      planExerciseId: planExercise.id,
+      sessionId: session.id,
+      exerciseId: performed.id,
+      fromStudent: Boolean(studentFound),
+      previousSets,
+      groupIdsBefore,
+      targetsBefore,
+      decision: onlyToday ? '' : decision,
+      proposedWeight: onlyToday ? null : proposedWeight,
+      coachBase,
+      changes: plan.changes
+    };
+  }
+
+  // ---- v0.9.63 · Peso objetivo: foto para "Deshacer" y vuelta al de antes para "Corregir" ----
+
+  // Peso objetivo de todos los ejercicios de la asignación y de los cambios "de aquí en adelante"
+  // del alumno (lo único que toca confirmar).
+  function snapshotGroupTargets(clientId, assignment) {
+    const items = [];
+    (assignment?.days || []).forEach((programDay) => (programDay.exercises || []).forEach((exercise) => items.push([exercise, exercise.targetWeight])));
+    const overrides = getClientOverrides().filter((override) => override.clientId === clientId && override.exercise);
+    return {
+      assignment,
+      assignmentUpdatedAt: assignment?.updatedAt,
+      items,
+      overrides: overrides.map((override) => [override, override.exercise.targetWeight, override.updatedAt])
+    };
+  }
+
+  function restoreGroupTargets(snapshot) {
+    if (!snapshot) {
+      return;
+    }
+    snapshot.items.forEach(([exercise, value]) => {
+      exercise.targetWeight = value;
+    });
+    if (snapshot.assignment) {
+      snapshot.assignment.updatedAt = snapshot.assignmentUpdatedAt;
+    }
+    snapshot.overrides.forEach(([override, value, updatedAt]) => {
+      override.exercise.targetWeight = value;
+      override.updatedAt = updatedAt;
+    });
+  }
+
+  // El mismo ejercicio en el programa del alumno (la regla de confirmar).
+  function groupSameExerciseMatcher(planExercise) {
+    const libraryExerciseId = planExercise.libraryExerciseId || '';
+    const exerciseName = String(planExercise.exerciseName || '').trim().toLowerCase();
+    return (exercise) => Boolean(exercise) && (libraryExerciseId
+      ? exercise.libraryExerciseId === libraryExerciseId
+      : String(exercise.exerciseName || '').trim().toLowerCase() === exerciseName);
+  }
+
+  // Pone el peso objetivo del ejercicio (asignación y "de aquí en adelante") en value. Solo si
+  // ese ejercicio no se volvió a guardar en una fecha posterior (si no, el peso ya es de otra
+  // sesión y no se toca). Devuelve el peso que tenía, o null si no cambió nada.
+  function setGroupExerciseTarget(clientId, row, value) {
+    const { assignment, planExercise } = row;
+    if (planExercise.overrideScope === 'today' || isTimedExercise(planExercise) || !Number.isFinite(Number(value))) {
+      return null;
+    }
+    const sameExercise = groupSameExerciseMatcher(planExercise);
+    const later = getTrainingSessionsByClient(clientId).some((session) => session.date > groupSessionUi.sessionDate
+      && getSessionExercises(session).some((exercise) => exercise.programExerciseId === planExercise.id || sameExercise(exercise)));
+    if (later) {
+      return null;
+    }
+    const before = Number(planExercise.targetWeight || 0);
+    const now = new Date().toISOString();
+    const planExercises = assignment.days.flatMap((programDay) => (programDay.exercises || []).filter(sameExercise));
+    planExercises.forEach((exercise) => {
+      exercise.targetWeight = Number(value);
+    });
+    if (planExercises.length) {
+      assignment.updatedAt = now;
+    }
+    getClientOverrides()
+      .filter((override) => override.clientId === clientId && override.scope === 'forward' && !override.endDate && (override.id === planExercise.overrideId || sameExercise(override.exercise)))
+      .forEach((override) => {
+        override.exercise.targetWeight = Number(value);
+        override.updatedAt = now;
+      });
+    if (planExercise.overrideId && planExercise.overrideScope !== 'today') {
+      planExercise.targetWeight = Number(value);
+    }
+    return before;
+  }
+
+  // ---- v0.9.63 · "Corregir" y "Eliminar" un ejercicio ya guardado ----
+  // Corregir reabre las casillas con lo guardado y deja el peso objetivo como estaba antes de
+  // guardar (la decisión se recalcula). Al volver a guardar se usa el mismo camino de siempre
+  // (confirmGroupExercise) sobre el mismo ejercicio: a student_sets va solo lo que cambió.
+  // Nunca se borra lo que el alumno anotó desde su app.
+
+  function reopenGroupExercise(clientId, planExerciseId, { render = true, keepFocus = false } = {}) {
+    const row = findGroupPlanExercise(clientId, planExerciseId);
+    const found = row ? findConfirmedGroupExercise(clientId, planExerciseId) : null;
+    if (!found) {
+      return false;
+    }
+    const { planExercise } = row;
+    const timed = isTimedExercise(planExercise);
+    const savedTarget = Number(found.exercise.targetWeight ?? planExercise.targetWeight ?? 0);
+    const changedFrom = setGroupExerciseTarget(clientId, row, savedTarget);
+    const draft = { ...groupRoundApi.draftFromSets(found.exercise.sets, { timed }), decision: '', proposedWeight: '', error: '', correcting: found.exercise.id };
+    if (timed) {
+      draft.measure = 'time';
+    }
+    if (changedFrom !== null) {
+      draft.correctFrom = String(changedFrom);
+    }
+    if (found.exercise.comment) {
+      draft.comment = { ...found.exercise.comment };
+    }
+    const fresh = findGroupPlanExercise(clientId, planExerciseId)?.planExercise || planExercise;
+    if (planExercise.overrideScope !== 'today' && !timed) {
+      draft.decision = getGroupSuggestedDecision(draft.rir) || 'keep';
+      draft.proposedWeight = String(getGroupProposedWeight(fresh, draft.decision, draft));
+    } else {
+      draft.proposedWeight = String(Number(fresh.targetWeight || 0));
+    }
+    groupSessionUi.drafts[`${clientId}::${planExerciseId}`] = draft;
+    const index = row.exercises.findIndex((exercise) => exercise.id === planExerciseId);
+    if (index >= 0 && !keepFocus) {
+      groupSessionUi.focus[clientId] = { id: planExerciseId, index };
+    }
+    groupSessionUi.deleteAsk = '';
+    saveSessionState();
+    persistGroupDraft();
+    if (render) {
+      renderTrainingGroupMode();
+    }
+    return true;
+  }
+
+  // "Cancelar corrección": queda lo guardado y el peso objetivo que tenía.
+  function cancelGroupCorrection(clientId, planExerciseId, { render = true } = {}) {
+    const key = `${clientId}::${planExerciseId}`;
+    const draft = groupSessionUi.drafts[key];
+    if (!draft?.correcting) {
+      return;
+    }
+    const row = findGroupPlanExercise(clientId, planExerciseId);
+    if (row && String(draft.correctFrom ?? '').trim() !== '') {
+      setGroupExerciseTarget(clientId, row, Number(draft.correctFrom));
+    }
+    delete groupSessionUi.drafts[key];
+    saveSessionState();
+    persistGroupDraft();
+    if (render) {
+      renderTrainingGroupMode();
+    }
+  }
+
+  // Antes de borrar borradores (Descartar, No vino): las correcciones abiertas vuelven al peso
+  // objetivo que tenían (lo guardado no cambió).
+  function cancelGroupCorrections(clientId = '') {
+    Object.keys(groupSessionUi.drafts).forEach((key) => {
+      const [owner, planExerciseId] = key.split('::');
+      if (groupSessionUi.drafts[key]?.correcting && (!clientId || owner === clientId)) {
+        cancelGroupCorrection(owner, planExerciseId, { render: false });
+      }
+    });
+  }
+
+  // ¿La serie vino de la app del alumno? (suya, o suya corregida por el entrenador).
+  function isGroupStudentOrigin(setEntry) {
+    return Boolean(coachSetsApi?.isStudentSet(setEntry) || setEntry?.studentSetId);
+  }
+
+  // "Eliminar" (después de "Sí, eliminar"): quita lo que guardó el entrenador. Las series que
+  // anotó el alumno desde su app quedan (vuelven a "Registrado por …", sin revisar). En
+  // student_sets solo se vacían las series que escribió el entrenador.
+  function deleteGroupExercise(clientId, planExerciseId) {
+    const row = findGroupPlanExercise(clientId, planExerciseId);
+    const found = row ? findSavedGroupExercise(clientId, planExerciseId) : null;
+    groupSessionUi.deleteAsk = '';
+    if (!found) {
+      renderTrainingGroupMode();
+      return;
+    }
+    const key = `${clientId}::${planExerciseId}`;
+    const { session, exercise } = found;
+    if (!groupSessionUi.drafts[key]?.correcting) {
+      setGroupExerciseTarget(clientId, row, Number(exercise.targetWeight ?? row.planExercise.targetWeight ?? 0));
+    }
+    const coachSets = getCoachSetsTarget(clientId);
+    const changes = [];
+    ['A', 'S'].forEach((type) => {
+      (exercise.sets || [])
+        .filter((setEntry) => String(setEntry.setType || 'S').toUpperCase() === type)
+        .sort((first, second) => Number(first.setNumber || 0) - Number(second.setNumber || 0))
+        .forEach((setEntry, index) => {
+          if (coachSets.ownerId && !isGroupStudentOrigin(setEntry)) {
+            changes.push({ setType: type, setNumber: index + 1, weight: null, reps: null, rir: null });
+          }
+        });
+    });
+    const kept = (exercise.sets || []).filter(isGroupStudentOrigin).map((setEntry) => ({ ...setEntry, loggedBy: 'student', coachValidated: false }));
+    if (kept.length) {
+      exercise.sets = kept;
+      delete exercise.comment;
+    } else {
+      session.exercises = getSessionExercises(session).filter((item) => item.id !== exercise.id);
+      if (!session.exercises.length && !(Array.isArray(session.circuits) && session.circuits.length)) {
+        state.trainingsV08.sessions = state.trainingsV08.sessions.filter((item) => item.id !== session.id);
+      }
+    }
+    if (changes.length) {
+      queueCoachSets(coachSets.ownerId, {
+        ownerId: coachSets.ownerId, clientId, assignmentId: row.assignment.id, sessionDate: groupSessionUi.sessionDate, dayId: row.day.id, exerciseId: planExerciseId
+      }, changes);
+    }
+    delete groupSessionUi.drafts[key];
+    groupSessionUi.quickRir = (groupSessionUi.quickRir || []).filter((item) => !(item.clientId === clientId && item.planExerciseId === planExerciseId));
+    if (groupSessionUi.undo?.result.clientId === clientId && groupSessionUi.undo.result.planExerciseId === planExerciseId) {
+      groupSessionUi.undo = null;
+    }
+    saveSessionState();
+    persistGroupDraft();
+    const name = getGroupShortName(clientId);
+    groupSessionUi.message = `Eliminado: ${row.planExercise.exerciseName || 'Ejercicio'} de ${name}.${kept.length ? ` Quedan las series que ${name} anotó desde su app.` : ''}`;
     renderTrainingGroupMode();
+  }
+
+  // ---- v0.9.63 · "✓ Como lo planeado": un toque por ejercicio ----
+  // Completa TODAS las series que faltan con lo precargado (lo mismo que se ve en gris), sin tocar
+  // lo escrito a mano ni lo que anotó el alumno, y guarda con confirmGroupExercise (mismos campos
+  // y mismo student_sets que serie por serie). Sin RIR la decisión queda "Mantener"; el RIR se
+  // pregunta igual al cerrar la ronda. Pasa al siguiente alumno. "Deshacer" por 8 segundos.
+  const GROUP_UNDO_MS = 8000;
+
+  function quickConfirmGroupExercise(clientId, planExerciseId) {
+    const row = findGroupPlanExercise(clientId, planExerciseId);
+    // Ya guardado o abierto para corregir: no (corrigiendo se usa "Guardar corrección").
+    if (!row || findSavedGroupExercise(clientId, planExerciseId)) {
+      return;
+    }
+    const { planExercise } = row;
+    const key = `${clientId}::${planExerciseId}`;
+    const draftBefore = groupSessionUi.drafts[key] ? JSON.parse(JSON.stringify(groupSessionUi.drafts[key])) : null;
+    const focusBefore = groupSessionUi.focus[clientId] ? { ...groupSessionUi.focus[clientId] } : null;
+    const stored = getGroupDraft(clientId, planExercise);
+    const resolved = getResolvedGroupDraft(clientId, row, planExercise);
+    const { fill, missing } = groupRoundApi.fillAsPlanned(resolved, getGroupGhostPlan(planExercise, getGroupLastSets(clientId, planExercise).sets));
+    if (missing.length) {
+      const list = missing.map((n) => `S${n}`).join(', ');
+      stored.error = isTimedExercise(planExercise) ? `Pon los segundos de ${list}` : `Pon los kilos y las repeticiones de ${list}`;
+      renderTrainingGroupMode();
+      return;
+    }
+    Object.assign(stored, fill);
+    stored.error = '';
+    const hadRir = groupRoundHasRir(resolved);
+    const result = confirmGroupExercise(clientId, planExerciseId, { quick: true, render: false });
+    if (!result) {
+      Object.keys(fill).forEach((field) => {
+        if (draftBefore && field in draftBefore) {
+          stored[field] = draftBefore[field];
+        } else {
+          delete stored[field];
+        }
+      });
+      renderTrainingGroupMode();
+      return;
+    }
+    const pending = !hadRir && groupAsksRir(planExercise);
+    if (pending) {
+      groupSessionUi.quickRir = [...(groupSessionUi.quickRir || []).filter((item) => !(item.clientId === clientId && item.planExerciseId === planExerciseId)),
+        { clientId, planExerciseId, decision: result.decision, proposedWeight: result.proposedWeight, rir: null, manual: false }];
+    }
+    let openedRound = false;
+    if (groupSessionUi.layout === 'compact') {
+      const next = getGroupQuickNextClient(clientId);
+      if (next) {
+        groupSessionUi.activeClientId = next;
+      } else if ((groupSessionUi.quickRir || []).length && openGroupRound()) {
+        openedRound = true;
+      }
+    } else {
+      const next = getGroupQuickNextClient(clientId);
+      if (next && next !== clientId) {
+        // Al redibujar, la lista lee qué alumno está abierto en pantalla: se cambia ahí mismo.
+        [[clientId, false], [next, true]].forEach(([id, open]) => {
+          groupSessionUi.openClients[id] = open;
+          const details = els.groupSessionRows?.querySelector(`details[data-group-row="${CSS.escape(id)}"]`);
+          if (details) {
+            details.open = open;
+          }
+        });
+        groupSessionUi.listScrollTo = next;
+      }
+      // En la lista no hay cierre de ronda: el RIR se anota en la fila (si no, Mantener).
+      groupSessionUi.quickRir = [];
+    }
+    const token = `${Date.now()}-${Math.random()}`;
+    groupSessionUi.undo = {
+      token,
+      expiresAt: Date.now() + GROUP_UNDO_MS,
+      text: `✓ ${getGroupShortName(clientId)} · ${planExercise.exerciseName || 'Ejercicio'}`,
+      result,
+      draftBefore,
+      focusBefore,
+      openedRound
+    };
+    setTimeout(() => {
+      if (groupSessionUi.undo?.token === token) {
+        groupSessionUi.undo = null;
+        els.groupSessionRows?.querySelectorAll('[data-gv-undo-bar]').forEach((element) => element.remove());
+      }
+    }, GROUP_UNDO_MS);
+    persistGroupDraft();
+    renderTrainingGroupMode();
+    if (groupSessionUi.listScrollTo) {
+      els.groupSessionRows?.querySelector(`[data-group-row="${CSS.escape(groupSessionUi.listScrollTo)}"]`)?.scrollIntoView({ block: 'start' });
+      groupSessionUi.listScrollTo = '';
+    }
+  }
+
+  // Siguiente alumno después de un toque: en orden circular, el primero que todavía tiene un
+  // ejercicio sin guardar y no está esperando su RIR de esta ronda. '' si no queda ninguno.
+  function getGroupQuickNextClient(clientId) {
+    const ids = groupSessionUi.selectedClientIds;
+    const waiting = new Set((groupSessionUi.quickRir || []).map((item) => item.clientId));
+    const start = ids.indexOf(clientId);
+    for (let step = 1; step <= ids.length; step += 1) {
+      const candidate = ids[(start + step + ids.length) % ids.length];
+      if (waiting.has(candidate)) {
+        continue;
+      }
+      const exercises = getGroupDayContext(candidate)?.exercises || [];
+      if (exercises.some((exercise) => !findConfirmedGroupExercise(candidate, exercise.id))) {
+        return candidate;
+      }
+    }
+    return '';
+  }
+
+  // Vuelve todo a como estaba antes del toque: series (y lo del alumno), récord (sale de las
+  // sesiones), peso objetivo, lo pendiente para student_sets y lo escrito en las casillas.
+  function undoGroupQuick() {
+    const undo = groupSessionUi.undo;
+    if (!undo) {
+      return;
+    }
+    groupSessionUi.undo = null;
+    const result = undo.result;
+    const key = `${result.clientId}::${result.planExerciseId}`;
+    const session = state.trainingsV08.sessions.find((item) => item.id === result.sessionId);
+    if (session) {
+      const exercise = getSessionExercises(session).find((item) => item.id === result.exerciseId);
+      if (result.fromStudent && exercise) {
+        exercise.sets = JSON.parse(JSON.stringify(result.previousSets));
+      } else {
+        session.exercises = getSessionExercises(session).filter((item) => item.id !== result.exerciseId);
+      }
+      if (!result.groupIdsBefore.has(session.id)) {
+        if (!getSessionExercises(session).length && !(Array.isArray(session.circuits) && session.circuits.length)) {
+          state.trainingsV08.sessions = state.trainingsV08.sessions.filter((item) => item.id !== session.id);
+        }
+      }
+    }
+    // "Traer registros" pasa a Modo Grupo la sesión del día: vuelve a como estaba.
+    getTrainingSessionsByClient(result.clientId).forEach((item) => {
+      if (result.groupIdsBefore.has(item.id) && !result.groupIdsBefore.get(item.id) && item.groupSessionId) {
+        delete item.groupSessionId;
+      }
+    });
+    restoreGroupTargets(result.targetsBefore);
+    revertGroupCoachSets(result);
+    if (undo.draftBefore) {
+      groupSessionUi.drafts[key] = undo.draftBefore;
+    } else {
+      delete groupSessionUi.drafts[key];
+    }
+    if (undo.focusBefore) {
+      groupSessionUi.focus[result.clientId] = undo.focusBefore;
+    }
+    groupSessionUi.activeClientId = result.clientId;
+    groupSessionUi.quickRir = (groupSessionUi.quickRir || []).filter((item) => !(item.clientId === result.clientId && item.planExerciseId === result.planExerciseId));
+    if (groupSessionUi.round && (undo.openedRound || !groupSessionUi.round.items.length) && !groupSessionUi.quickRir.length) {
+      groupSessionUi.round = null;
+    }
+    if (groupSessionUi.layout !== 'compact') {
+      groupSessionUi.openClients[result.clientId] = true;
+      const details = els.groupSessionRows?.querySelector(`details[data-group-row="${CSS.escape(result.clientId)}"]`);
+      if (details) {
+        details.open = true;
+      }
+    }
+    saveSessionState();
+    persistGroupDraft();
+    groupSessionUi.message = `Deshecho: ${getGroupShortName(result.clientId)} vuelve a su ejercicio.`;
+    renderTrainingGroupMode();
+  }
+
+  // student_sets: lo que el toque dejó pendiente y aún no subió se quita; lo que ya subió vuelve
+  // a como estaba (la serie del alumno con sus valores; la que no existía, vacía).
+  function revertGroupCoachSets(result) {
+    if (!coachSetsApi || !result.changes?.length || !result.coachBase.ownerId) {
+      return;
+    }
+    const ownerId = result.coachBase.ownerId;
+    const { rows } = coachSetsApi.buildRows(result.coachBase, result.changes);
+    let items = readCoachSetsOutbox(ownerId);
+    const restore = [];
+    rows.forEach((row) => {
+      const rowKey = coachSetsApi.conflictKey(row);
+      const queued = items.find((item) => item.key === rowKey);
+      if (queued && !coachSetsUi.flushing && JSON.stringify(queued.row) === JSON.stringify(row)) {
+        items = items.filter((item) => item !== queued);
+        return;
+      }
+      const previous = result.previousSets
+        .filter((setEntry) => String(setEntry.setType || 'S').toUpperCase() === row.set_type)
+        .sort((first, second) => Number(first.setNumber || 0) - Number(second.setNumber || 0))[row.set_number - 1];
+      const number = (value) => (value === null || value === undefined || value === '' || !Number.isFinite(Number(value)) ? null : Number(value));
+      if (!previous) {
+        restore.push({ setType: row.set_type, setNumber: row.set_number, weight: null, reps: null, rir: null });
+      } else if (number(previous.seconds) !== null) {
+        restore.push({ setType: row.set_type, setNumber: row.set_number, weight: null, reps: Math.round(number(previous.seconds)), rir: row.set_type === 'S' ? number(previous.rir) : null });
+      } else {
+        restore.push({ setType: row.set_type, setNumber: row.set_number, weight: number(previous.weight), reps: number(previous.reps), rir: row.set_type === 'S' ? number(previous.rir) : null });
+      }
+    });
+    writeCoachSetsOutbox(ownerId, items);
+    if (restore.length) {
+      queueCoachSets(ownerId, result.coachBase, restore);
+    }
+  }
+
+  // Cierre de ronda: el RIR (o la decisión) de un ejercicio guardado con un toque. Se reabre y se
+  // vuelve a guardar por el mismo camino (el peso objetivo parte del de antes y se recalcula).
+  function applyGroupQuickChange(item, rir, decision) {
+    const row = findGroupPlanExercise(item.clientId, item.planExerciseId);
+    if (!row || !reopenGroupExercise(item.clientId, item.planExerciseId, { render: false, keepFocus: true })) {
+      return;
+    }
+    const stored = groupSessionUi.drafts[`${item.clientId}::${item.planExerciseId}`];
+    stored.rir = rir === null || rir === undefined ? '' : String(rir);
+    const fresh = findGroupPlanExercise(item.clientId, item.planExerciseId).planExercise;
+    if (fresh.overrideScope !== 'today' && !isTimedExercise(fresh)) {
+      stored.decision = decision;
+      stored.proposedWeight = String(getGroupProposedWeight(fresh, decision, stored));
+    }
+    const result = confirmGroupExercise(item.clientId, item.planExerciseId, { quick: true, render: false, keepFocus: true });
+    if (result) {
+      item.rir = rir;
+      item.decision = result.decision;
+      item.proposedWeight = result.proposedWeight;
+    }
+  }
+
+  function setGroupQuickRir(clientId, planExerciseId, value) {
+    const item = (groupSessionUi.quickRir || []).find((entry) => entry.clientId === clientId && entry.planExerciseId === planExerciseId);
+    if (!item) {
+      return;
+    }
+    applyGroupQuickChange(item, value, item.manual ? item.decision : getGroupSuggestedDecision(value) || 'keep');
+  }
+
+  function cycleGroupQuickDecision(clientId, planExerciseId) {
+    const item = (groupSessionUi.quickRir || []).find((entry) => entry.clientId === clientId && entry.planExerciseId === planExerciseId);
+    if (!item || !item.decision) {
+      return;
+    }
+    item.manual = true;
+    applyGroupQuickChange(item, item.rir, groupRoundApi.cycleDecision(item.decision));
+  }
+
+  // Barra "Deshacer" (abajo, encima de la navegación) mientras dura.
+  function renderGroupUndoBar() {
+    const undo = groupSessionUi.undo;
+    if (!undo || Date.now() >= undo.expiresAt) {
+      return '';
+    }
+    return `
+      <div class="gv-undo-bar" data-gv-undo-bar role="status">
+        <span class="gv-undo-text">${escapeHtml(undo.text)} guardado</span>
+        <button class="gv-undo-btn" type="button" data-gv-undo>Deshacer</button>
+      </div>
+      <div class="gv-undo-spacer" data-gv-undo-bar aria-hidden="true"></div>`;
   }
 
   function handleGroupSessionInput(event) {

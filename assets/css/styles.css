@@ -5485,3 +5485,35 @@ body.sv-preview-open { overflow: hidden; }
 .tw-menu { display: grid; gap: 6px; padding: 8px 10px; border-radius: 8px; background: #26241F; font-size: 0.82rem; }
 .tw-menu-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .tw-menu-actions button { min-height: 34px; padding: 0 10px; font-size: 0.78rem; }
+
+/* v0.9.63 · Modo Grupo en un toque: "✓ Como lo planeado", "Deshacer", "Corregir" y "Eliminar". */
+.group-mode-view--compact .gv-done.gv-done--set { min-height: 48px; background: var(--gv-btn); color: var(--text); font-size: 0.98rem; font-weight: 700; }
+.group-plan-btn { width: 100%; min-height: 52px; margin: 8px 0; font-size: 1.05rem; font-weight: 800; }
+.gv-saved-sets { margin: 0; color: var(--gv-muted, #8F8B80); font-size: 0.88rem; }
+.gv-saved-actions, .gv-correct-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0; }
+.gv-correct-actions .gv-done, .gv-correct-actions .primary { flex: 1 1 100%; }
+.gv-delete-btn, .group-mode-view--compact .gv-chip.gv-delete-btn { color: #F0786F; }
+.gv-undo-spacer { height: 72px; }
+.gv-delete-ask { display: grid; gap: 6px; margin: 6px 0; }
+.gv-delete-ask p { margin: 0; }
+.gv-undo-bar {
+  position: fixed;
+  left: 16px;
+  right: 16px;
+  bottom: calc(88px + env(safe-area-inset-bottom, 0px));
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  max-width: 560px;
+  margin: 0 auto;
+  padding: 6px 6px 6px 14px;
+  border: 1px solid rgba(255, 204, 26, 0.55);
+  border-radius: 14px;
+  background: #26241F;
+  color: var(--text);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+}
+.gv-undo-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; font-size: 0.9rem; }
+.gv-undo-btn { flex: 0 0 auto; min-height: 44px; padding: 0 14px; border: 0; border-radius: 10px; background: #FFCC1A; color: #0E0E0C; font-weight: 800; }

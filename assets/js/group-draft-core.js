@@ -7,7 +7,9 @@
   const KEY_PREFIX = 'valhalla_group_draft:';
   const SCHEMA = 1;
   // v0.9.44: s1Seconds… y s1Done (serie por tiempo marcada con "✓ S1 hecha") y measure ('time').
-  const DRAFT_FIELDS = /^(warmups|rir|decision|proposedWeight|measure|s\d{1,2}(Weight|Reps|Seconds|Done))$/;
+  // v0.9.63: correcting = id del ejercicio guardado que se está corrigiendo ("Corregir") y
+  // correctFrom = el peso objetivo que tenía antes de corregir (para "Cancelar corrección").
+  const DRAFT_FIELDS = /^(warmups|rir|decision|proposedWeight|measure|correcting|correctFrom|s\d{1,2}(Weight|Reps|Seconds|Done))$/;
 
   function storageKey(ownerId) {
     return `${KEY_PREFIX}${ownerId || 'local'}`;
@@ -36,7 +38,7 @@
     const clean = { setCount: Math.min(10, Math.max(1, Math.round(Number(entry.setCount)) || 3)), error: '' };
     Object.keys(entry).forEach((key) => {
       if (DRAFT_FIELDS.test(key)) {
-        clean[key] = cleanText(entry[key], 40);
+        clean[key] = cleanText(entry[key], key === 'correcting' ? 80 : 40);
       }
     });
     const comment = cleanComment(entry.comment);

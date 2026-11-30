@@ -150,6 +150,100 @@
     return decision === 'up' ? 'keep' : decision === 'keep' ? 'down' : 'up';
   }
 
+  // ---- v0.9.63 · "✓ Como lo planeado" y "Corregir" ----
+
+  // Gris de una serie (lo precargado): lo de la última vez; si no hay, la serie anterior de hoy;
+  // si no, el objetivo del programa. plan: { timed, lastSets, targetWeight, repMin, durationSeconds }.
+  function ghostFor(draft, n, plan = {}) {
+    const last = (plan.lastSets || [])[n - 1] || {};
+    const previous = n > 1 ? { weight: draft?.[`s${n - 1}Weight`], reps: draft?.[`s${n - 1}Reps`], seconds: draft?.[`s${n - 1}Seconds`] } : {};
+    const pick = (...values) => {
+      const value = values.find((item) => parseNumber(item) !== null);
+      return value === undefined ? '' : String(parseNumber(value));
+    };
+    if (plan.timed) {
+      return { seconds: pick(last.seconds, previous.seconds, plan.durationSeconds) };
+    }
+    const repMin = Number(plan.repMin);
+    return {
+      weight: pick(last.weight, previous.weight, plan.targetWeight),
+      reps: pick(last.reps, previous.reps, Number.isFinite(repMin) && repMin > 0 ? repMin : '')
+    };
+  }
+
+  // Completa TODAS las series que faltan con lo precargado. Lo escrito (por el entrenador o lo
+  // que registró el alumno) no se toca: solo se llenan las casillas vacías. Devuelve
+  // { fill: { campo: valor } (solo lo nuevo), missing: [n de las series que quedaron sin dato] }.
+  function fillAsPlanned(draft, plan = {}) {
+    const work = { ...(draft || {}) };
+    const fill = {};
+    const missing = [];
+    const total = setCountOf(work);
+    const put = (key, value) => {
+      work[key] = value;
+      fill[key] = value;
+    };
+    for (let n = 1; n <= total; n += 1) {
+      const ghost = ghostFor(work, n, plan);
+      if (plan.timed) {
+        if (parseNumber(work[`s${n}Seconds`]) === null) {
+          if (parseNumber(ghost.seconds) === null) {
+            missing.push(n);
+            continue;
+          }
+          put(`s${n}Seconds`, String(Math.round(parseNumber(ghost.seconds))));
+        }
+        if (work[`s${n}Done`] !== '1') {
+          put(`s${n}Done`, '1');
+        }
+        continue;
+      }
+      if (parseNumber(work[`s${n}Weight`]) === null && parseNumber(ghost.weight) !== null) {
+        put(`s${n}Weight`, String(parseNumber(ghost.weight)));
+      }
+      if (parseNumber(work[`s${n}Reps`]) === null && parseNumber(ghost.reps) !== null) {
+        put(`s${n}Reps`, String(parseNumber(ghost.reps)));
+      }
+      if (!isSetDone(work, n)) {
+        missing.push(n);
+      }
+    }
+    return { fill, missing };
+  }
+
+  // "Corregir": las casillas de Modo Grupo con lo que quedó guardado (series del ejercicio de la
+  // sesión). Aproximaciones "30/40 kg"; efectivas s1Weight/s1Reps (o s1Seconds + s1Done por
+  // tiempo); rir = el de la última efectiva. Pesos con punto, como el borrador.
+  function draftFromSets(sets, { timed = false } = {}) {
+    const ordered = (Array.isArray(sets) ? sets : []).slice().sort((a, b) => Number(a?.setNumber || 0) - Number(b?.setNumber || 0));
+    const type = (entry) => String(entry?.setType || 'S').toUpperCase();
+    const effective = ordered.filter((entry) => type(entry) === 'S');
+    const warmups = ordered.filter((entry) => type(entry) === 'A').map((entry) => parseNumber(entry.weight)).filter((value) => value !== null && value > 0);
+    const draft = { setCount: Math.min(10, Math.max(1, effective.length)) };
+    if (warmups.length) {
+      draft.warmups = `${warmups.join('/')} kg`;
+    }
+    effective.slice(0, 10).forEach((entry, index) => {
+      const n = index + 1;
+      if (timed) {
+        const seconds = parseNumber(entry.seconds);
+        draft[`s${n}Seconds`] = seconds === null ? '' : String(seconds);
+        if (seconds !== null) {
+          draft[`s${n}Done`] = '1';
+        }
+        return;
+      }
+      const weight = parseNumber(entry.weight);
+      const reps = parseNumber(entry.reps);
+      draft[`s${n}Weight`] = weight === null ? '' : String(weight);
+      draft[`s${n}Reps`] = reps === null ? '' : String(reps);
+    });
+    const last = effective[effective.length - 1];
+    const rir = parseNumber(last?.rir);
+    draft.rir = rir === null ? '' : String(rir);
+    return draft;
+  }
+
   // Iniciales para el círculo de la barra: nombre y apellido ("Alumna Falsa" -> "AF"; solo "Alumna" -> "AL").
   function initials(name) {
     const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
@@ -178,6 +272,9 @@
     summarizeSets,
     draftEntries,
     cycleDecision,
+    ghostFor,
+    fillAsPlanned,
+    draftFromSets,
     initials
   };
 })();

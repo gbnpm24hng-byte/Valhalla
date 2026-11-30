@@ -27,6 +27,13 @@ Guarda primero en localStorage y sincroniza con Supabase (coach_state + tablas d
   clave propia valhalla_group_draft:<cuenta>, fuera del estado; no sube a la nube ni sale en respaldos.
 - group-round-core.js — Modo Grupo compacto v2: series hechas (peso y reps), −/+ (2,5 kg / 1 rep), coma decimal,
   siguiente alumno en orden circular, vuelta y Cierre de ronda. Solo arma valores del borrador; el peso propuesto lo da getGroupProposedWeight (app.js).
+  v0.9.63: ghostFor (el gris), fillAsPlanned ("✓ Como lo planeado": llena solo casillas vacías) y draftFromSets ("Corregir").
+  app.js: "✓ Como lo planeado" (compacta y lista) guarda con confirmGroupExercise({ quick }) = mismo camino y mismo
+  student_sets; sin RIR queda Mantener y el Cierre de ronda lo pregunta (groupSessionUi.quickRir; la lista no tiene cierre).
+  "Deshacer" 8 s (undoGroupQuick: series, peso objetivo, cola de student_sets; lo ya subido vuelve al valor del alumno o vacío).
+  "Corregir" = borrador con correcting (id del ejercicio guardado) + correctFrom; el objetivo vuelve a exercise.targetWeight
+  (el de antes) salvo que el ejercicio tenga una sesión posterior; se guarda sobre el mismo ejercicio (solo lo cambiado va a
+  student_sets). "Eliminar" pregunta; nunca borra series del alumno (isStudentSet o studentSetId): quedan sin revisar.
 - blocks-core.js — Bloques fase 1 (v0.9.44): ejercicio por tiempo (measure 'time', durationSeconds; series con seconds;
   en student_sets los segundos van en reps) y superseries (day.blocks + blockId, de 2 a 4 seguidos, series = vueltas).
   Todo opcional. Fase 2 (circuitos) = otro type en BLOCK_TYPES. Se carga antes de data.js.
