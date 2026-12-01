@@ -178,6 +178,10 @@
       picked.primaryMuscle = text(muscles.primaryMuscle, 40);
       picked.secondaryMuscles = muscles.secondaryMuscles.map((item) => text(item, 40));
     }
+    // v0.9.64: "por lado" (las reps se anotan por lado). Solo si está marcado: sin eso, igual que antes.
+    if (exercise?.perSide === true) {
+      picked.perSide = true;
+    }
     // v0.9.44: por tiempo (measure y durationSeconds) y superserie (blockId). Solo si los tiene:
     // un ejercicio de repeticiones suelto se publica igual que antes.
     if (exercise?.measure === 'time') {

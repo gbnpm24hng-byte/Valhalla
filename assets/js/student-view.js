@@ -250,9 +250,11 @@
 
   function repsRange(exercise) {
     if (!hasValue(exercise.repMin)) return 'reps por definir';
-    return hasValue(exercise.repMax) && Number(exercise.repMax) !== Number(exercise.repMin)
+    const text = hasValue(exercise.repMax) && Number(exercise.repMax) !== Number(exercise.repMin)
       ? `${Number(exercise.repMin)}–${Number(exercise.repMax)} reps`
       : `${Number(exercise.repMin)} reps`;
+    // v0.9.64: "10–12 reps por lado".
+    return exercise.perSide === true ? `${text} por lado` : text;
   }
 
   // "3 × 10-12", "3 × reps por definir" o "Series por definir".
@@ -266,7 +268,7 @@
     const reps = hasValue(exercise.repMax) && Number(exercise.repMax) !== Number(exercise.repMin)
       ? `${Number(exercise.repMin)}-${Number(exercise.repMax)}`
       : `${Number(exercise.repMin)}`;
-    return `${sets} × ${reps}`;
+    return `${sets} × ${reps}${exercise.perSide === true ? ' por lado' : ''}`;
   }
 
   // v0.9.41: esfuerzo objetivo que puso el entrenador (RIR de las series efectivas), dicho como
@@ -1347,7 +1349,7 @@
         <div class="sv-log" data-sv-log data-day-id="${escapeHtml(day.id)}" data-exercise-id="${escapeHtml(exercise.id)}" data-prior-record="${reference.record || 0}"${timed ? ' data-timed' : ''}>
           ${timed
             ? '<div class="sv-log-head sv-log-head--time" aria-hidden="true"><span></span><span>segundos</span><span></span></div>'
-            : '<div class="sv-log-head" aria-hidden="true"><span></span><span>kg</span><span>reps</span><span></span></div>'}
+            : `<div class="sv-log-head" aria-hidden="true"><span></span><span>kg</span><span>${exercise.perSide === true ? 'reps/lado' : 'reps'}</span><span></span></div>`}
           ${rows}
           ${approxRows ? `<details class="sv-approx"><summary>Aproximaciones (opcional)</summary><div class="sv-approx-rows">${approxRows}</div></details>` : ''}
           ${exercise.free && effective < freeApi().MAX_SETS ? `<button type="button" class="sv-ghost sv-wide sv-free-add-set" data-sv-free-add-set="${escapeHtml(exercise.id)}">+ Agregar serie</button>` : ''}
@@ -1757,7 +1759,27 @@
     saveRow(row, row.getAttribute('data-set-type') === 'S' && savedRir !== '' ? Number(savedRir) : null);
   }
 
-  function saveRow(row, rir) {
+  // v0.9.64: peso o reps raros contra la última vez (set-check-core.js): se pregunta antes de guardar.
+  // "Era 7,5" cambia lo escrito en la fila. Sin última vez no pregunta.
+  async function reviewRowValues(row, exercise) {
+    const check = window.VALHALLA?.setCheck;
+    if (!check || row.getAttribute('data-set-type') !== 'S' || row.hasAttribute('data-timed') || isTimed(exercise)) return;
+    const reference = exerciseReference(buildContext(logState.cache), exercise, logState.date);
+    const last = check.referenceFor(reference.last?.sets || [], Number(row.getAttribute('data-set-number')));
+    for (const field of ['weight', 'reps']) {
+      const { weightText, repsText } = rowValues(row);
+      const problem = check.check({ weight: weightText, reps: repsText }, last, { fields: [field] });
+      if (!problem) continue;
+      // eslint-disable-next-line no-await-in-loop
+      if (await check.ask(problem) === 'alt') {
+        const input = row.querySelector(`[data-field="${field}"]`);
+        if (input) input.value = formatNumber(problem.previous);
+        updateRowUi(row);
+      }
+    }
+  }
+
+  async function saveRow(row, rir) {
     const cache = logState.cache;
     const form = row.closest('[data-sv-log]');
     const program = row.closest('[data-student-program]');
@@ -1774,6 +1796,7 @@
       showFormMessage(form, 'La fecha debe ser de hoy o de hasta 3 días atrás (hora de Chile). Elige otra fecha en "Hoy".', 'bad');
       return;
     }
+    await reviewRowValues(row, exercise);
     const { weightText, repsText } = rowValues(row);
     const { errors, entries } = selfLog.validateExercise(exercise, [{
       setType: row.getAttribute('data-set-type'),

@@ -25,10 +25,11 @@ function extractFunction(name) {
 global.window = global;
 require('../assets/js/group-round-core.js');
 const groupRoundApi = globalThis.VALHALLA.groupRoundCore;
-const formatGroupTarget = new Function('groupRoundApi', `
+const setCheckApi = require('../assets/js/set-check-core.js');
+const formatGroupTarget = new Function('groupRoundApi', 'setCheckApi', `
   ${extractFunction('getGroupRepsLabel')}
   ${extractFunction('formatGroupTarget')}
-  return formatGroupTarget;`)(groupRoundApi);
+  return formatGroupTarget;`)(groupRoundApi, setCheckApi);
 
 test('Modo Grupo: objetivo sin peso (0 o vacío) muestra solo las repeticiones, sin "0 kg"', () => {
   for (const targetWeight of [0, '0', '', null, undefined, '  ']) {

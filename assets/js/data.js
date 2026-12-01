@@ -339,6 +339,8 @@
       baseExerciseId: item.baseExerciseId || item.base_exercise_id || item.baseId || '',
       alternativeGroupId: item.alternativeGroupId || item.alternative_group_id || item.alternativeGroup || '',
       relations: existingRelations,
+      // v0.9.64: "Por lado" solo si está marcado (sin marcar la clave no existe).
+      ...(item.perSide === true ? { perSide: true } : {}),
       // Sin enlace la clave no existe: los ejercicios de siempre quedan idénticos a los de la nube.
       ...(videoUrl ? { videoUrl } : {})
     };

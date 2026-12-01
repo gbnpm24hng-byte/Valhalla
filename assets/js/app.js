@@ -40,6 +40,8 @@
   // v0.9.55 · Lector único de pesos y decimales ("7.5" y "7,5" = 7,5; decimal-core.js) y
   // "Revisar pesos" de Ajustes (weight-review-core.js).
   const decimalApi = window.VALHALLA.decimal;
+  // v0.9.64: aviso de peso raro, "por lado" y doble progresión (set-check-core.js).
+  const setCheckApi = window.VALHALLA.setCheck || null;
   const weightReviewApi = window.VALHALLA.weightReview;
   // Lee un campo de peso/decimales: vacío o inválido -> fallback.
   function readDecimal(value, fallback = 0) {
@@ -382,6 +384,7 @@
     libraryExerciseTechnicalLevelSelect: document.getElementById('libraryExerciseTechnicalLevel'),
     libraryExerciseLoadTypeSelect: document.getElementById('libraryExerciseLoadType'),
     libraryExerciseActiveSelect: document.getElementById('libraryExerciseActive'),
+    libraryExercisePerSideInput: document.getElementById('libraryExercisePerSide'),
     libraryExerciseBackDemandSelect: document.getElementById('libraryExerciseBackDemand'),
     libraryExerciseShoulderDemandSelect: document.getElementById('libraryExerciseShoulderDemand'),
     libraryExerciseKneeDemandSelect: document.getElementById('libraryExerciseKneeDemand'),
@@ -1184,7 +1187,9 @@
     if (!Number.isFinite(min) || min <= 0) {
       return 'reps por definir';
     }
-    return Number.isFinite(max) && max > min ? `${min}-${max}` : `${min}`;
+    const text = Number.isFinite(max) && max > min ? `${min}-${max}` : `${min}`;
+    // v0.9.64: ejercicio por lado: "10-12 por lado".
+    return setCheckApi ? setCheckApi.sideText(text, planExercise) : text;
   }
 
   // ---------------------------------------------------------------------------
@@ -2039,7 +2044,8 @@
     const nextSession = onlyToday || timedRow ? '' : `
         <div class="group-decisions" role="group" aria-label="Decisión">
           ${decisionLabels.map(([value, label]) => `<button class="${draft.decision === value ? 'primary' : 'secondary'} small" type="button" data-group-decision="${value}" ${attrs} aria-pressed="${draft.decision === value}">${label}</button>`).join('')}
-        </div>`;
+        </div>
+        ${renderGroupProgressionReason(planExercise, draft, null)}`;
     return `
       <div class="group-exercise" data-group-exercise="${pid}">
         ${heading}
@@ -2055,7 +2061,7 @@
             <div class="group-set">
               <span class="group-set-label">S${n}</span>
               ${field(`s${n}Weight`, `<span class="sr-only">S${n} peso en kg</span>`, 'text', `inputmode="decimal" autocomplete="off" placeholder="${lastSets[n - 1]?.weight ? `${escapeHtml(lastSets[n - 1].weight)} kg` : 'kg'}"`)}
-              ${field(`s${n}Reps`, `<span class="sr-only">S${n} repeticiones</span>`, 'number', `min="0" step="1" inputmode="numeric" placeholder="${lastSets[n - 1]?.reps ? `${escapeHtml(lastSets[n - 1].reps)} reps` : 'reps'}"`)}
+              ${field(`s${n}Reps`, `<span class="sr-only">S${n} repeticiones</span>`, 'number', `min="0" step="1" inputmode="numeric" placeholder="${lastSets[n - 1]?.reps ? `${escapeHtml(lastSets[n - 1].reps)} reps` : (planExercise.perSide === true ? 'reps/lado' : 'reps')}"`)}
             </div>`)).join('')}
           ${field('rir', 'RIR final', 'number', 'min="0" max="10" step="1" inputmode="numeric"')}
           ${studentLogged.feel}
@@ -2127,20 +2133,56 @@
   // solo cambia cómo se ve. Alumno elegido y ejercicio de cada uno viven solo en memoria.
 
   // RIR final -> decisión sugerida: 3 o más, Subir; 0, 1 o 2, Mantener. Bajar es siempre a mano.
-  function getGroupSuggestedDecision(rir) {
+  // v0.9.64: antes, la doble progresión: con el techo del rango (repMax) en TODAS las series
+  // efectivas de hoy, Subir aunque el RIR sea 1-2 (set-check-core.js). planExercise y draft
+  // (o las series) son opcionales: sin ellos, solo el RIR.
+  function getGroupSuggestion(rir, planExercise = null, draft = null) {
+    const reps = planExercise && draft && !isTimedExercise(planExercise)
+      ? groupRoundApi.draftEntries(draft).map((entry) => entry.reps)
+      : [];
+    if (setCheckApi) {
+      return setCheckApi.suggest({
+        rir,
+        reps,
+        repMin: planExercise?.repMin ?? planExercise?.repRangeMin,
+        repMax: planExercise?.repMax ?? planExercise?.repRangeMax
+      });
+    }
     const text = String(rir ?? '').trim();
     if (text === '' || !Number.isFinite(Number(text))) {
+      return { decision: '', reason: '' };
+    }
+    return { decision: Number(text) >= 3 ? 'up' : 'keep', reason: '' };
+  }
+
+  function getGroupSuggestedDecision(rir, planExercise = null, draft = null) {
+    return getGroupSuggestion(rir, planExercise, draft).decision;
+  }
+
+  // "Subir: llegó a 12 en todas" (o '') para las series del borrador.
+  function getGroupProgressionReason(planExercise, draft) {
+    return planExercise && draft ? getGroupSuggestion('', planExercise, draft).reason : '';
+  }
+
+  // El motivo, a la vista, cuando la decisión es Subir por la doble progresión. En la lista
+  // (decision = null) se muestra siempre que aplique, como sugerencia.
+  function renderGroupProgressionReason(planExercise, draft, decision = null) {
+    if (!planExercise || planExercise.overrideScope === 'today' || isTimedExercise(planExercise)) {
       return '';
     }
-    return Number(text) >= 3 ? 'up' : 'keep';
+    const reason = getGroupProgressionReason(planExercise, draft);
+    if (!reason || (decision !== null && decision !== 'up')) {
+      return decision === null ? '<p class="meta gv-dp-reason hidden" data-gv-dp-reason></p>' : '';
+    }
+    return `<p class="meta gv-dp-reason" data-gv-dp-reason>${escapeHtml(decision === null ? `Sugerido · ${reason}` : reason)}</p>`;
   }
 
   // Al escribir el RIR se preselecciona la sugerencia (y su próxima carga), salvo que el
   // entrenador ya haya elegido otra cosa a mano. Pinta sin redibujar: el RIR conserva el foco.
   function applyGroupSuggestedDecision(planExercise, draft, previousRir, card) {
-    const suggestion = getGroupSuggestedDecision(draft.rir);
+    const suggestion = getGroupSuggestedDecision(draft.rir, planExercise, draft);
     if (planExercise.overrideScope === 'today' || !suggestion
-      || (draft.decision && draft.decision !== getGroupSuggestedDecision(previousRir))) {
+      || (draft.decision && draft.decision !== getGroupSuggestedDecision(previousRir, planExercise, draft))) {
       return;
     }
     if (draft.decision !== suggestion) {
@@ -2654,7 +2696,7 @@
         <div class="gv-sets">
           ${timed
             ? '<div class="gv-set-head gv-set-head--time" aria-hidden="true"><span></span><span>segundos</span></div>'
-            : '<div class="gv-set-head" aria-hidden="true"><span></span><span>kg</span><span>reps</span></div>'}
+            : `<div class="gv-set-head" aria-hidden="true"><span></span><span>kg</span><span>${planExercise.perSide === true ? 'reps/lado' : 'reps'}</span></div>`}
           ${setRows}
         </div>
         <div class="gv-tools">
@@ -3184,6 +3226,7 @@
             <div class="gv-rirs" role="group" aria-label="Repeticiones que le quedaban">${rirButtons}</div>
             ${decision}
           </div>
+          ${renderGroupProgressionReason(planExercise, draft, draft.decision)}
           ${stored.error ? `<p class="group-confirm-error" role="alert">${escapeHtml(stored.error)}</p>` : ''}
           ${round.absentAsk === item.clientId ? `
           <div class="gv-round-absent-ask" data-gv-round-absent-ask role="alert">
@@ -3229,6 +3272,7 @@
             <div class="gv-rirs" role="group" aria-label="Repeticiones que le quedaban">${rirButtons}</div>
             ${decision}
           </div>
+          ${renderGroupProgressionReason(planExercise, groupRoundApi.draftFromSets(saved.exercise.sets), item.decision)}
         </div>`;
     }).join('');
     const saveLabel = rows.length ? `Guardar los ${rows.length} · cada uno a su siguiente` : 'Listo · siguiente ronda';
@@ -3260,8 +3304,8 @@
     if (planExercise.overrideScope === 'today' || isTimedExercise(planExercise)) {
       return;
     }
-    const manual = resolved.decision && resolved.decision !== getGroupSuggestedDecision(previousRir);
-    stored.decision = manual ? resolved.decision : getGroupSuggestedDecision(value);
+    const manual = resolved.decision && resolved.decision !== getGroupSuggestedDecision(previousRir, planExercise, resolved);
+    stored.decision = manual ? resolved.decision : getGroupSuggestedDecision(value, planExercise, resolved);
     stored.proposedWeight = String(getGroupProposedWeight(planExercise, stored.decision, resolved));
   }
 
@@ -3282,7 +3326,7 @@
 
   // "Guardar los N": confirma cada ejercicio con confirmGroupExercise (que valida, guarda y pasa
   // al alumno a su siguiente ejercicio). Los que no se pudieron confirmar siguen en el cierre.
-  function saveGroupRound(onlyWithRir) {
+  async function saveGroupRound(onlyWithRir) {
     const round = groupSessionUi.round;
     if (!round) {
       return;
@@ -3293,6 +3337,11 @@
       round.ask = true;
       renderTrainingGroupMode();
       return;
+    }
+    // v0.9.64: peso o reps raros: se pregunta antes de guardar (fila por fila).
+    for (const { item } of rows.filter(({ row }) => groupRoundReady(row))) {
+      // eslint-disable-next-line no-await-in-loop
+      await reviewGroupDraftValues(item.clientId, item.planExerciseId);
     }
     // v0.9.44: una superserie da varias filas por alumno: se lleva la cuenta por fila.
     const savedKeys = new Set();
@@ -3325,7 +3374,7 @@
   // "✓ S2 hecha": la serie queda con lo que tiene (o el gris si no se tocó), en el borrador y
   // sin confirmar; pasa al siguiente alumno con una serie pendiente. Si ya nadie tiene series
   // pendientes, se abre el cierre de ronda.
-  function markGroupSetDone(clientId, planExerciseId, n) {
+  async function markGroupSetDone(clientId, planExerciseId, n) {
     const row = findGroupPlanExercise(clientId, planExerciseId);
     if (!row || !n) {
       return;
@@ -3354,6 +3403,8 @@
       }
       stored[`s${n}Weight`] = String(weight);
       stored[`s${n}Reps`] = String(reps);
+      // v0.9.64: peso o reps raros: se pregunta antes de seguir.
+      await reviewGroupDraftValues(clientId, planExerciseId, n);
     }
     stored.error = '';
     // v0.9.44: superserie: A1 -> A2 del mismo alumno; tras el último del bloque, vuelve a A1 y
@@ -3520,11 +3571,14 @@
     const correctSave = button('[data-group-correct-save]');
     if (correctSave) {
       const clientId = correctSave.getAttribute('data-client-id');
-      const result = confirmGroupExercise(clientId, correctSave.getAttribute('data-plan-exercise-id'), { quick: true, render: false, keepFocus: true });
-      if (result) {
-        groupSessionUi.message = `✓ Corregido: ${getGroupShortName(clientId)}.`;
-      }
-      renderTrainingGroupMode();
+      const planExerciseId = correctSave.getAttribute('data-plan-exercise-id');
+      reviewGroupDraftValues(clientId, planExerciseId).then(() => {
+        const result = confirmGroupExercise(clientId, planExerciseId, { quick: true, render: false, keepFocus: true });
+        if (result) {
+          groupSessionUi.message = `✓ Corregido: ${getGroupShortName(clientId)}.`;
+        }
+        renderTrainingGroupMode();
+      });
       return true;
     }
     const correctCancel = button('[data-group-correct-cancel]');
@@ -4098,6 +4152,10 @@
     if (planExercise.blockId) {
       performed.blockId = planExercise.blockId;
     }
+    // v0.9.64: las reps se anotaron por lado (Progreso lo muestra).
+    if (planExercise.perSide === true) {
+      performed.perSide = true;
+    }
     if (session) {
       session.exercises = [...getSessionExercises(session), performed];
     } else {
@@ -4185,8 +4243,9 @@
     let decision = draft.decision;
     let proposedText = draft.proposedWeight;
     if (!onlyToday && !decision && quick) {
-      // Sin RIR contestado: la decisión queda en "Mantener".
-      decision = getGroupSuggestedDecision(draft.rir) || 'keep';
+      // Sin RIR contestado: la decisión queda en "Mantener". v0.9.64: la doble progresión solo si
+      // algo se escribió a mano o hay RIR (options.noProgression la apaga).
+      decision = (options.noProgression ? '' : getGroupSuggestedDecision(draft.rir, planExercise, draft)) || 'keep';
       proposedText = String(getGroupProposedWeight(planExercise, decision, draft));
     }
     if (!onlyToday && !decision) {
@@ -4367,6 +4426,45 @@
     return before;
   }
 
+  // ---- v0.9.64 · Aviso de peso raro en Modo Grupo ----
+  // Antes de guardar, cada serie (o solo la n) se compara con la última vez de ese alumno en ese
+  // ejercicio (set-check-core.js). Si es rara se pregunta: "Sí, 75" la deja (y no se vuelve a
+  // preguntar por ese valor) y "Era 7,5" la cambia en el borrador. Sin última vez solo preguntan los límites (400 kg, 40 reps).
+  const groupCheckedValues = {};
+
+  async function reviewGroupDraftValues(clientId, planExerciseId, onlySet = 0) {
+    if (!setCheckApi) {
+      return;
+    }
+    const row = findGroupPlanExercise(clientId, planExerciseId);
+    if (!row || isTimedExercise(row.planExercise)) {
+      return;
+    }
+    // Sin última vez igual se revisan los límites (más de 400 kg o 40 reps).
+    const lastSets = getGroupLastSets(clientId, row.planExercise).sets;
+    const stored = getGroupDraft(clientId, row.planExercise);
+    const total = getResolvedGroupDraft(clientId, row, row.planExercise).setCount;
+    for (let n = onlySet || 1; n <= (onlySet || total); n += 1) {
+      for (const field of ['weight', 'reps']) {
+        const key = `s${n}${field === 'weight' ? 'Weight' : 'Reps'}`;
+        const resolved = getResolvedGroupDraft(clientId, row, row.planExercise);
+        const problem = setCheckApi.check({ weight: resolved[`s${n}Weight`], reps: resolved[`s${n}Reps`] }, setCheckApi.referenceFor(lastSets, n), { fields: [field] });
+        const okKey = `${clientId}::${planExerciseId}::${key}`;
+        if (!problem || groupCheckedValues[okKey] === String(problem.typed)) {
+          continue;
+        }
+        // eslint-disable-next-line no-await-in-loop
+        const answer = await setCheckApi.ask(problem);
+        if (answer === 'alt') {
+          stored[key] = String(problem.previous);
+        } else {
+          groupCheckedValues[okKey] = String(problem.typed);
+        }
+      }
+    }
+    persistGroupDraft();
+  }
+
   // ---- v0.9.63 · "Corregir" y "Eliminar" un ejercicio ya guardado ----
   // Corregir reabre las casillas con lo guardado y deja el peso objetivo como estaba antes de
   // guardar (la decisión se recalcula). Al volver a guardar se usa el mismo camino de siempre
@@ -4395,7 +4493,7 @@
     }
     const fresh = findGroupPlanExercise(clientId, planExerciseId)?.planExercise || planExercise;
     if (planExercise.overrideScope !== 'today' && !timed) {
-      draft.decision = getGroupSuggestedDecision(draft.rir) || 'keep';
+      draft.decision = getGroupSuggestedDecision(draft.rir, fresh, draft) || 'keep';
       draft.proposedWeight = String(getGroupProposedWeight(fresh, draft.decision, draft));
     } else {
       draft.proposedWeight = String(Number(fresh.targetWeight || 0));
@@ -4511,7 +4609,7 @@
   // pregunta igual al cerrar la ronda. Pasa al siguiente alumno. "Deshacer" por 8 segundos.
   const GROUP_UNDO_MS = 8000;
 
-  function quickConfirmGroupExercise(clientId, planExerciseId) {
+  async function quickConfirmGroupExercise(clientId, planExerciseId) {
     const row = findGroupPlanExercise(clientId, planExerciseId);
     // Ya guardado o abierto para corregir: no (corrigiendo se usa "Guardar corrección").
     if (!row || findSavedGroupExercise(clientId, planExerciseId)) {
@@ -4522,8 +4620,15 @@
     const draftBefore = groupSessionUi.drafts[key] ? JSON.parse(JSON.stringify(groupSessionUi.drafts[key])) : null;
     const focusBefore = groupSessionUi.focus[clientId] ? { ...groupSessionUi.focus[clientId] } : null;
     const stored = getGroupDraft(clientId, planExercise);
+    // v0.9.64: primero se pregunta por lo escrito que sea raro (así "Era 75" es lo que se copia a las
+    // series que faltan); lo precargado sale de la última vez.
+    await reviewGroupDraftValues(clientId, planExerciseId);
     const resolved = getResolvedGroupDraft(clientId, row, planExercise);
     const { fill, missing } = groupRoundApi.fillAsPlanned(resolved, getGroupGhostPlan(planExercise, getGroupLastSets(clientId, planExercise).sets));
+    // v0.9.64: ¿alguna serie escrita a mano (por el entrenador o el alumno)? Si no, y sin RIR, la doble
+    // progresión no aplica: repetir lo precargado no es razón para subir (queda Mantener).
+    const handTyped = Array.from({ length: resolved.setCount }, (_, index) => index + 1)
+      .some((n) => ['Weight', 'Reps', 'Seconds'].some((key) => String(resolved[`s${n}${key}`] ?? '').trim() !== ''));
     if (missing.length) {
       const list = missing.map((n) => `S${n}`).join(', ');
       stored.error = isTimedExercise(planExercise) ? `Pon los segundos de ${list}` : `Pon los kilos y las repeticiones de ${list}`;
@@ -4533,7 +4638,7 @@
     Object.assign(stored, fill);
     stored.error = '';
     const hadRir = groupRoundHasRir(resolved);
-    const result = confirmGroupExercise(clientId, planExerciseId, { quick: true, render: false });
+    const result = confirmGroupExercise(clientId, planExerciseId, { quick: true, render: false, noProgression: !handTyped && !hadRir });
     if (!result) {
       Object.keys(fill).forEach((field) => {
         if (draftBefore && field in draftBefore) {
@@ -4737,7 +4842,11 @@
     if (!item) {
       return;
     }
-    applyGroupQuickChange(item, value, item.manual ? item.decision : getGroupSuggestedDecision(value) || 'keep');
+    // v0.9.64: con las series guardadas (doble progresión) y el RIR elegido.
+    const row = findGroupPlanExercise(clientId, planExerciseId);
+    const saved = row ? findConfirmedGroupExercise(clientId, planExerciseId) : null;
+    const savedDraft = saved ? groupRoundApi.draftFromSets(saved.exercise.sets) : null;
+    applyGroupQuickChange(item, value, item.manual ? item.decision : getGroupSuggestedDecision(value, row?.planExercise, savedDraft) || 'keep');
   }
 
   function cycleGroupQuickDecision(clientId, planExerciseId) {
@@ -4825,6 +4934,15 @@
       }
       if (field === 'rir' && groupSessionUi.layout === 'compact') {
         applyGroupSuggestedDecision(row.planExercise, draft, previousRir, event.target.closest('[data-group-exercise]'));
+      }
+      // v0.9.64: lista: "Sugerido · Subir: llegó a 12 en todas" según las reps escritas (sin redibujar).
+      if (setField && groupSessionUi.layout !== 'compact') {
+        const reasonLine = event.target.closest('[data-group-exercise]')?.querySelector('[data-gv-dp-reason]');
+        if (reasonLine) {
+          const reason = getGroupProgressionReason(row.planExercise, getResolvedGroupDraft(clientId, row, row.planExercise));
+          reasonLine.textContent = reason ? `Sugerido · ${reason}` : '';
+          reasonLine.classList.toggle('hidden', !reason);
+        }
       }
     }
   }
@@ -6040,7 +6158,9 @@
     if (!(min > 0)) {
       return 'sin repeticiones';
     }
-    return max > min ? `${min}-${max}` : String(min);
+    const text = max > min ? `${min}-${max}` : String(min);
+    // v0.9.64: "10-12 por lado".
+    return setCheckApi ? setCheckApi.sideText(text, exercise) : text;
   }
 
   function resetRoutineBuilderDraft() {
@@ -6092,7 +6212,8 @@
       })) : [],
       zone: exercise.zone || '',
       restSeconds: Number(exercise.restSeconds || 90),
-      notes: exercise.notes || ''
+      notes: exercise.notes || '',
+      perSide: exercise.perSide === true
     };
     routineBuilder.rirError = '';
     routineBuilder.showMoreOptions = Boolean(routineBuilder.draft.zone || routineBuilder.draft.notes || routineBuilder.draft.restSeconds !== 90);
@@ -6268,6 +6389,8 @@
         ${measureField}
         ${amountFields}
 
+        ${timed ? '' : `<label class="planning-check" data-routine-per-side><input type="checkbox" data-routine-field="perSide" ${routineBuilder.draft.perSide ? 'checked' : ''}> Por lado (pierna/brazo)</label>`}
+
         <div class="planning-field-inline">
           <label for="routineRirInput">RIR</label>
           <input id="routineRirInput" type="number" min="0" max="4" step="1" inputmode="numeric" data-routine-field="rir" value="${escapeHtml(routineBuilder.draft.rir ?? '')}" placeholder="${routineBuilder.draft.rirMixed && !routineBuilder.draft.rirTouched ? `varía (${escapeHtml(routineBuilder.draft.rirMixed)})` : '0 a 4'}" aria-describedby="routineRirHelp">
@@ -6372,6 +6495,8 @@
       zone: routineBuilder.draft.zone || '',
       restSeconds: Number(routineBuilder.draft.restSeconds || 90),
       notes: routineBuilder.draft.notes || '',
+      // v0.9.64: solo si está marcado (sin marcar la clave no queda).
+      perSide: routineBuilder.draft.perSide && routineBuilder.draft.measure !== 'time' ? true : undefined,
       order: 1,
       category: routineBuilder.category || 'PIERNAS'
     };
@@ -7773,7 +7898,8 @@
         zone: '',
         restSeconds: 0,
         notes: '',
-        category: getVisualExerciseCategory(item)
+        category: getVisualExerciseCategory(item),
+        ...(item.perSide === true ? { perSide: true } : {})
       }));
       const nextDay = blocksApi.addSuperset(day, fresh, { id: dataApi.createId('program-block'), rounds: 3, restSeconds: 90 });
       if (!nextDay) {
@@ -7803,7 +7929,8 @@
         restSeconds: 90,
         notes: '',
         order: day.exercises.length + 1,
-        category: getVisualExerciseCategory(item)
+        category: getVisualExerciseCategory(item),
+        ...(item.perSide === true ? { perSide: true } : {})
       });
     });
     day.exercises = day.exercises.map((exercise, index) => ({ ...exercise, order: index + 1 }));
@@ -8554,6 +8681,9 @@
     if (els.libraryExerciseActiveSelect) {
       els.libraryExerciseActiveSelect.value = 'true';
     }
+    if (els.libraryExercisePerSideInput) {
+      els.libraryExercisePerSideInput.checked = false;
+    }
     if (els.libraryExerciseDescriptionInput) {
       els.libraryExerciseDescriptionInput.value = '';
     }
@@ -8632,6 +8762,9 @@
     if (els.libraryExerciseActiveSelect) {
       els.libraryExerciseActiveSelect.value = String(exercise.active !== false);
     }
+    if (els.libraryExercisePerSideInput) {
+      els.libraryExercisePerSideInput.checked = exercise.perSide === true;
+    }
     if (els.libraryExerciseDescriptionInput) {
       els.libraryExerciseDescriptionInput.value = exercise.description || '';
     }
@@ -8708,6 +8841,8 @@
         hip: Number(els.libraryExerciseHipDemandSelect?.value || 0)
       },
       active: String(els.libraryExerciseActiveSelect?.value || 'true') === 'true',
+      // v0.9.64: "Por lado": valor por defecto al agregarlo a un programa.
+      perSide: Boolean(els.libraryExercisePerSideInput?.checked),
       baseExerciseId: baseExercise?.id || '',
       alternativeGroupId: String(els.libraryExerciseAlternativeGroupInput?.value || '').trim() || (baseExercise ? `group-${baseExercise.id}` : ''),
       relations: relationType && relationTarget ? [{
@@ -10432,6 +10567,8 @@
             <ul>${(day.exercises || []).map((exercise) => {
               const details = [
                 Number(exercise.sets || 0) > 0 ? `${Number(exercise.sets)} series` : '',
+                // v0.9.64: solo los ejercicios por lado dicen sus repeticiones ("10-12 por lado").
+                exercise.perSide === true && !isTimedExercise(exercise) ? formatPlanningReps(exercise) : '',
                 exercise.targetWeight === null || exercise.targetWeight === undefined ? '' : `${Number(exercise.targetWeight)} kg objetivo`
               ].filter(Boolean);
               return `
@@ -10971,6 +11108,9 @@
           item.entries.push({ sessionId: session.id, date: session.date || '', sets });
         }
         item.name = name;
+        if (exercise.perSide === true) {
+          item.perSide = true;
+        }
         item.lastDate = session.date || '';
         item.lastSeq = seq;
         byKey.set(key, item);
@@ -11038,7 +11178,18 @@
           </svg>`;
   }
 
-  function renderProgressExercise(item) {
+  // v0.9.64: ¿el ejercicio es por lado? Lo guardado en sus sesiones, su programa activo o la galería.
+  function isProgressPerSide(item, clientId) {
+    if (item.timed) return false;
+    if (item.perSide) return true;
+    const name = labelsApi.fold(item.name);
+    const assignment = clientId ? getActiveTrainingAssignment(clientId) : null;
+    const inProgram = (assignment?.days || []).some((day) => (day.exercises || []).some((exercise) => exercise.perSide === true && labelsApi.fold(exercise.exerciseName) === name));
+    return inProgram || prLibraryItem({ exerciseName: item.name })?.perSide === true;
+  }
+
+  function renderProgressExercise(item, clientId = '') {
+    const perSide = isProgressPerSide(item, clientId);
     const entries = item.entries;
     const first = entries[0];
     const last = entries[entries.length - 1];
@@ -11059,6 +11210,7 @@
             ${figure ? `<div class="pg-ex-fig">${figure}</div>` : ''}
             <div class="pg-ex-text">
               <h3 class="pg-ex-name">${escapeHtml(item.name)}</h3>
+              ${perSide ? '<p class="pg-side" data-pg-side>Reps por lado</p>' : ''}
               <p class="pg-delta${up ? ' is-up' : ''}">${escapeHtml(deltaText)}</p>
             </div>
           </div>
@@ -11179,7 +11331,7 @@
         <div class="pg-chips" role="group" aria-label="Ejercicio">
           ${exercises.map((item) => `<button class="pg-chip${item === current ? ' is-active' : ''}" type="button" data-progress-exercise="${escapeHtml(chipKey(item))}" aria-pressed="${item === current}">${escapeHtml(item.name)}${item.timed && exercises.some((other) => other !== item && other.name === item.name) ? ' · tiempo' : ''}</button>`).join('')}
         </div>
-        ${renderProgressExercise(current)}` : '<p class="pg-empty">Aún no hay series registradas.</p>'}
+        ${renderProgressExercise(current, client.id)}` : '<p class="pg-empty">Aún no hay series registradas.</p>'}
         <h3 class="pg-label">Sesiones</h3>
         <div class="pg-sessions">
           ${shown.length ? shown.map((session) => renderProgressSession(session, recordIds)).join('') : '<p class="pg-empty">Sin sesiones registradas.</p>'}
@@ -14049,8 +14201,8 @@
     }
 
     const parsedWeight = decimalApi.parse(els.setWeightInput?.value ?? '');
-    const weight = parsedWeight === null ? 0 : parsedWeight;
-    const reps = Number(els.setRepsInput?.value || 0);
+    let weight = parsedWeight === null ? 0 : parsedWeight;
+    let reps = Number(els.setRepsInput?.value || 0);
     const rirValue = String(els.setRirInput?.value || '').trim();
     const rir = rirValue ? Number(rirValue) : null;
     const completed = els.setCompletedInput ? els.setCompletedInput.checked : true;
@@ -14064,6 +14216,28 @@
     const sets = getExerciseSets(exercise);
     const requestedSetNumber = Number(els.editingSetNumber?.value || trainingUi.editingSetNumber || 0);
     const nextSetNumber = requestedSetNumber || (sets.length + 1);
+    // v0.9.64: peso o reps raros contra la última vez de este alumno en este ejercicio: se pregunta.
+    if (setCheckApi && !isTimedExercise(exercise)) {
+      const lastExecution = getLastValidExerciseExecution(session.clientId, exercise.exerciseName, { ignoreSessionId: session.id });
+      const effectiveBefore = sets.filter((setEntry) => getSetType(setEntry) === 'S' && Number(setEntry.setNumber || 0) < nextSetNumber).length;
+      const reference = setCheckApi.referenceFor(lastExecution?.snapshot?.sets || [], effectiveBefore + 1);
+      for (const field of ['weight', 'reps']) {
+        const problem = setCheckApi.check({ weight: parsedWeight === null ? null : weight, reps: els.setRepsInput?.value ? reps : null }, reference, { fields: [field] });
+        if (!problem) {
+          continue;
+        }
+        // eslint-disable-next-line no-await-in-loop
+        if (await setCheckApi.ask(problem) === 'alt') {
+          if (field === 'weight') {
+            weight = problem.previous;
+            if (els.setWeightInput) els.setWeightInput.value = showDecimal(weight);
+          } else {
+            reps = problem.previous;
+            if (els.setRepsInput) els.setRepsInput.value = String(reps);
+          }
+        }
+      }
+    }
     const previousBestWeight = getBestWeightForExercise(session.clientId, exercise.exerciseName, { ignoreSessionId: session.id });
     const isPotentialPr = weight > previousBestWeight && weight > 0;
 
@@ -15169,7 +15343,10 @@
 
     const groupConfirmButton = target.closest('[data-group-confirm]');
     if (groupConfirmButton) {
-      confirmGroupExercise(groupConfirmButton.getAttribute('data-group-confirm'), groupConfirmButton.getAttribute('data-plan-exercise-id'));
+      // v0.9.64: peso o reps raros: se pregunta antes de confirmar.
+      const confirmClientId = groupConfirmButton.getAttribute('data-group-confirm');
+      const confirmExerciseId = groupConfirmButton.getAttribute('data-plan-exercise-id');
+      reviewGroupDraftValues(confirmClientId, confirmExerciseId).then(() => confirmGroupExercise(confirmClientId, confirmExerciseId));
       return;
     }
 
@@ -15771,7 +15948,9 @@
           approximations: [],
           zone: '',
           restSeconds: 90,
-          notes: ''
+          notes: '',
+          // v0.9.64: la galería trae "Por lado" como valor por defecto.
+          perSide: match.perSide === true
         };
       }
       renderRoutineBuilder();
@@ -15898,6 +16077,11 @@
         const end = searchInput.value.length;
         searchInput.setSelectionRange(end, end);
       }
+      return;
+    }
+
+    if (field === 'perSide') {
+      routineBuilder.draft.perSide = event.target.checked;
       return;
     }
 

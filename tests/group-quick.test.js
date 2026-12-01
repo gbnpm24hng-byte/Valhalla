@@ -104,7 +104,7 @@ test('el borrador del teléfono conserva la corrección abierta (correcting y co
 test('app.js: "✓ Como lo planeado" guarda por confirmGroupExercise (mismo camino que serie por serie)', () => {
   const source = fs.readFileSync(path.join(__dirname, '..', 'assets', 'js', 'app.js'), 'utf8');
   const quick = source.slice(source.indexOf('function quickConfirmGroupExercise'), source.indexOf('function getGroupQuickNextClient'));
-  assert.match(quick, /confirmGroupExercise\(clientId, planExerciseId, \{ quick: true, render: false \}\)/);
+  assert.match(quick, /confirmGroupExercise\(clientId, planExerciseId, \{ quick: true, render: false, noProgression: !handTyped && !hadRir \}\)/);
   assert.doesNotMatch(quick, /state\.trainingsV08\.sessions\.push|queueCoachSets/);
   assert.match(source, /const GROUP_UNDO_MS = 8000;/);
 });

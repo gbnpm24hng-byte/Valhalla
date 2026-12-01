@@ -19,11 +19,16 @@ function extractFunction(name) {
   throw new Error(`Llaves sin cerrar en ${name}`);
 }
 
-const { getGroupSuggestedDecision, getGroupProposedWeight, applyGroupSuggestedDecision } = new Function(`
+// v0.9.64: la sugerencia usa set-check-core.js (doble progresión) y las series del borrador.
+global.window = global;
+require('../assets/js/group-round-core.js');
+const setCheckCore = require('../assets/js/set-check-core.js');
+const { getGroupSuggestedDecision, getGroupProposedWeight, applyGroupSuggestedDecision } = new Function('setCheckApi', 'groupRoundApi', 'isTimedExercise', `
+  ${extractFunction('getGroupSuggestion')}
   ${extractFunction('getGroupSuggestedDecision')}
   ${extractFunction('getGroupProposedWeight')}
   ${extractFunction('applyGroupSuggestedDecision')}
-  return { getGroupSuggestedDecision, getGroupProposedWeight, applyGroupSuggestedDecision };`)();
+  return { getGroupSuggestedDecision, getGroupProposedWeight, applyGroupSuggestedDecision };`)(setCheckCore, globalThis.VALHALLA.groupRoundCore, (exercise) => exercise?.measure === 'time');
 
 test('RIR final -> sugerencia: 3 o más Subir; 0, 1 y 2 Mantener; nunca Bajar', () => {
   assert.equal(getGroupSuggestedDecision('3'), 'up');
@@ -57,4 +62,22 @@ test('preselección: vacía o sugerida se actualiza; elegida a mano se respeta; 
   const today = { rir: '4', decision: '', proposedWeight: '100' };
   applyGroupSuggestedDecision({ targetWeight: 100, overrideScope: 'today' }, today, '', null);
   assert.equal(today.decision, '');
+});
+
+test('v0.9.64 doble progresión: techo del rango en todas = Subir aunque el RIR sea 1-2; si no, el RIR', () => {
+  const plan = { repMin: 10, repMax: 12, targetWeight: 40 };
+  const draft = (reps) => ({ setCount: reps.length, ...Object.fromEntries(reps.flatMap((r, i) => [[`s${i + 1}Weight`, '40'], [`s${i + 1}Reps`, String(r)]])) });
+  assert.equal(getGroupSuggestedDecision('2', plan, draft([12, 12, 12])), 'up');
+  assert.equal(getGroupSuggestedDecision('1', plan, draft([13, 12, 12])), 'up');
+  assert.equal(getGroupSuggestedDecision('2', plan, draft([12, 12, 11])), 'keep');
+  assert.equal(getGroupSuggestedDecision('3', plan, draft([12, 12, 11])), 'up');
+  // Rango no real: repMin menor que 3 o sin repMax (igual al mínimo): queda la regla del RIR.
+  assert.equal(getGroupSuggestedDecision('2', { repMin: 1, repMax: 15 }, draft([15, 15, 15])), 'keep');
+  assert.equal(getGroupSuggestedDecision('2', { repMin: 10, repMax: 10 }, draft([10, 10, 10])), 'keep');
+  // Por tiempo no aplica.
+  assert.equal(getGroupSuggestedDecision('2', { ...plan, measure: 'time' }, draft([12, 12, 12])), 'keep');
+  // Al preseleccionar con RIR 2 y 3 × 12: Subir con el peso de siempre (+2,5).
+  const preset = { ...draft([12, 12, 12]), rir: '2', decision: '', proposedWeight: '40' };
+  applyGroupSuggestedDecision(plan, preset, '', null);
+  assert.deepEqual([preset.decision, preset.proposedWeight], ['up', '42.5']);
 });

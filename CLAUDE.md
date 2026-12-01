@@ -34,6 +34,18 @@ Guarda primero en localStorage y sincroniza con Supabase (coach_state + tablas d
   "Corregir" = borrador con correcting (id del ejercicio guardado) + correctFrom; el objetivo vuelve a exercise.targetWeight
   (el de antes) salvo que el ejercicio tenga una sesión posterior; se guarda sobre el mismo ejercicio (solo lo cambiado va a
   student_sets). "Eliminar" pregunta; nunca borra series del alumno (isStudentSet o studentSetId): quedan sin revisar.
+- set-check-core.js — v0.9.64 "anotar mejor" (después de decimal-core.js; lo usan app.js y student-view.js):
+  check/ask = aviso de peso raro (peso ≥ 3× o ≤ ⅓ de la última vez con última vez > 0, o > 400 kg; reps > 40):
+  "¿75 kg? La última vez fueron 7,5 kg" · "Sí, 75" / "Era 7,5" (= el valor de la última vez). Los límites (400 kg,
+  40 reps) preguntan SIEMPRE: sin última vez "¿750 kg? Es más de 400 kg" · "Era 75" (sin el último dígito).
+  "Como lo planeado" pregunta antes de completar las series que faltan. Sin RIR y sin nada escrito a mano (ni por el
+  alumno), la doble progresión NO aplica (noProgression → Mantener); sí con RIR contestado o algo escrito a mano.
+  Se revisa en Modo Grupo (✓ S hecha, Como lo planeado, Confirmar de la lista, cierre de ronda, Guardar corrección),
+  Edición avanzada (saveTrainingSetEntry) y la app del alumno (saveRow). sideText/isPerSide = ejercicio
+  perSide: true ("10-12 por lado"; programa, galería como valor por defecto, ejercicio guardado de Modo Grupo; se
+  publica solo si es true; normalizeLibraryExercise lo conserva). suggest = doble progresión antes del RIR:
+  repMax o más en TODAS las series efectivas = Subir ("Subir: llegó a 12 en todas"), solo con repMin ≥ 3 y repMax > repMin.
+  En app.js: getGroupSuggestion / renderGroupProgressionReason (cierre de ronda, filas de un toque y lista).
 - blocks-core.js — Bloques fase 1 (v0.9.44): ejercicio por tiempo (measure 'time', durationSeconds; series con seconds;
   en student_sets los segundos van en reps) y superseries (day.blocks + blockId, de 2 a 4 seguidos, series = vueltas).
   Todo opcional. Fase 2 (circuitos) = otro type en BLOCK_TYPES. Se carga antes de data.js.
