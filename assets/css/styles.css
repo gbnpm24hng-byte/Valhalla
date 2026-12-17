@@ -5354,6 +5354,14 @@ body.sv-preview-open { overflow: hidden; }
 .client-ficha-pay-form > span { flex: 1 0 100%; }
 .client-ficha-pay-form label { display: grid; gap: 2px; font-size: 0.8rem; font-weight: 600; color: var(--muted); }
 .client-ficha-quick { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+/* v0.9.66 · En pausa */
+.client-ficha-quick .client-ficha-pause-btn { grid-column: 1 / -1; }
+.client-row-pause { display: inline-block; justify-self: start; margin-top: 2px; padding: 1px 8px; border-radius: 999px; background: var(--surface-soft); color: var(--muted); font-size: 0.74rem; font-weight: 700; }
+.client-ficha-paused { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border-radius: 12px; background: var(--surface-soft); color: var(--muted); }
+.client-ficha-paused > span { display: grid; gap: 2px; min-width: 0; }
+.client-ficha-paused strong { color: var(--text); }
+.client-ficha-paused .meta { font-size: 0.76rem; }
+.client-ficha-paused button { flex: none; min-height: 40px; }
 .client-sheet { display: grid; gap: 10px; padding: 14px; border-radius: 16px; background: var(--surface-2); border: 1px solid var(--sv-accent); min-width: 0; }
 .client-sheet h3 { margin: 0; font-size: 1.05rem; }
 .client-sheet label { display: grid; gap: 4px; font-size: 0.86rem; min-width: 0; }
@@ -5467,23 +5475,26 @@ body.sv-preview-open { overflow: hidden; }
 .tw-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .tw-title { margin: 0; font-size: 1.05rem; }
 .tw-range { color: var(--muted); font-size: 0.78rem; }
-.tw-grid { display: grid; grid-template-columns: 22px repeat(5, minmax(0, 1fr)); grid-auto-rows: 15px; gap: 3px; }
+.tw-grid { position: relative; display: grid; grid-template-columns: 22px repeat(5, minmax(0, 1fr)); grid-auto-rows: 15px; gap: 3px; }
+/* v0.9.66: hoy = encabezado amarillo + una línea fina a cada lado de la columna (no el borde de cada celda).
+   Columna i: izquierda = 22px + 3px + i × (ancho + 3px); ancho = (100% − 22px − 5 × 3px) / 5. */
+.tw-today-col { position: absolute; top: -2px; bottom: -2px; left: calc(22px + 3px + var(--col, 0) * ((100% - 37px) / 5 + 3px) - 2px); width: calc((100% - 37px) / 5 + 4px); border-left: 1px solid rgba(255, 204, 26, 0.7); border-right: 1px solid rgba(255, 204, 26, 0.7); border-radius: 5px; pointer-events: none; box-sizing: border-box; }
 .tw-corner { display: block; }
 .tw-day { display: flex; align-items: center; justify-content: center; border-radius: 4px; color: var(--muted); font-size: 0.68rem; font-weight: 700; line-height: 1; }
 .tw-day.is-today { background: #FFCC1A; color: #0E0E0C; }
 .tw-hour { display: flex; align-items: center; color: var(--muted); font-size: 0.62rem; font-variant-numeric: tabular-nums; line-height: 1; }
 .tw-cell { display: block; width: 100%; height: 100%; min-height: 0; margin: 0; padding: 0; border-radius: 3px; box-sizing: border-box; }
 .tw-cell.is-busy { background: #FFCC1A; border: 0; cursor: pointer; }
-.tw-cell.is-free { background: #1C1B17; border: 1px solid rgba(242, 238, 227, 0.16); }
-.tw-cell.is-off { background: #070706; border: 0; }
-.tw-cell.is-today { box-shadow: 0 0 0 1px rgba(255, 204, 26, 0.45); }
+/* v0.9.66: libre = casilla carbón con borde hueso al 35 %; fuera de horario = casi transparente, sin borde. */
+.tw-cell.is-free { background: #1C1B17; border: 1px solid rgba(242, 238, 227, 0.35); }
+.tw-cell.is-off { background: rgba(242, 238, 227, 0.03); border: 0; }
 .tw-cell.is-selected { outline: 2px solid #F2EEE3; outline-offset: 1px; }
 .tw-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; color: var(--muted); font-size: 0.7rem; }
 .tw-legend span { display: inline-flex; align-items: center; gap: 4px; }
 .tw-key { display: inline-block; width: 10px; height: 10px; border-radius: 2px; box-sizing: border-box; }
 .tw-key.is-busy { background: #FFCC1A; }
-.tw-key.is-free { background: #1C1B17; border: 1px solid rgba(242, 238, 227, 0.3); }
-.tw-key.is-off { background: #070706; border: 1px solid rgba(242, 238, 227, 0.08); }
+.tw-key.is-free { background: #1C1B17; border: 1px solid rgba(242, 238, 227, 0.35); }
+.tw-key.is-off { background: rgba(242, 238, 227, 0.03); border: 0; }
 .tw-line { display: grid; gap: 2px; margin: 0; padding: 6px 10px; border-radius: 8px; background: #26241F; font-size: 0.82rem; font-weight: 600; }
 .tw-nohour { margin: 0; color: var(--muted); font-size: 0.74rem; }
 .tw-link { min-height: 32px; padding: 0 2px; border: 0; background: none; color: #FFCC1A; font: inherit; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }

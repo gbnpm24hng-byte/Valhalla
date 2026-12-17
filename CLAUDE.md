@@ -110,6 +110,15 @@ Guarda primero en localStorage y sincroniza con Supabase (coach_state + tablas d
   client.paymentAutoPending = { paidAt, date } (sube en coach_state, nunca se publica). applyPaymentPeriods lo
   devuelve a Pagado (mismo paidAt) si el conteo vuelve a quedar dentro (se quitó una marca en el calendario o en Hoy).
   Un cambio a mano lo borra: startPeriod, closePeriod y Editar si cambia estado o inicio (keepsAutoPending).
+- pause-core.js — v0.9.66: "En pausa" con fecha de vuelta. client.pauses = [{ from, until, reason? }] (reason
+  vacation|travel|injury; sube en coach_state, nunca se publica). En pausa = from ≤ hoy < until: vuelve solo ese día
+  sin escribir nada; "Reanudar" deja until = hoy (o quita la pausa si empezó hoy). En app.js getClassClients(fecha) =
+  activos sin pausa esa fecha: agenda (getAgendaSlotsForDate → tarjetas, Mi semana, Sin hora), "Hace 7 días",
+  "Pagos", "registros nuevos" (antes salía cualquiera, también Inactivo), "+ Agregar alumno" y Modo Grupo
+  (si ya estaba elegido, sigue). Progreso, programas y Tarjeta del mes siguen con getActiveTrainingClients.
+  Alumnos: etiqueta gris "En pausa hasta 21 dic"; ficha: "Pausar" (hoja) / "Reanudar". Pago:
+  payment-period-core.periodEnd = paidAt + 28 + días en pausa dentro del período (no vence por días en pausa);
+  el conteo de clases y paymentAutoPending no cambian. Lo prueba pw-pausa.
 - student-messages-core.js — v0.9.56: mensajes de la vista del alumno (máximo 2 en Hoy: coach, récord del último día,
   semana completa = días entrenados ≥ días con ejercicios del programa, racha 2/4/8; en Ejercicio: subió kg / reps /
   mismo peso) y saludo con el primer nombre. client.coachMessage (≤140) sube en coach_state y se publica en

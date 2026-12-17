@@ -102,6 +102,26 @@
     return unique.size;
   }
 
+  // v0.9.66: fin del período = paidAt + 28 días + los días en pausa que caen dentro del período
+  // (client.pauses de pause-core.js: { from, until }, en pausa de from a until − 1). Una pausa que
+  // empieza después de que el período terminó no lo alarga. La pausa en curso cuenta hasta su fecha
+  // de vuelta; "Reanudar" la acorta (until = hoy) y el fin se recalcula. Sin pausas = paidAt + 28.
+  function periodEnd(client, paidAt) {
+    let end = addDays(paidAt, PERIOD_DAYS);
+    let covered = paidAt; // hasta aquí ya se contaron días en pausa (sin contar dos veces)
+    (Array.isArray(client?.pauses) ? client.pauses : [])
+      .filter((entry) => entry && isDate(entry.from) && isDate(entry.until) && entry.until > entry.from)
+      .sort((a, b) => a.from.localeCompare(b.from))
+      .forEach((entry) => {
+        const start = [entry.from, paidAt, covered].sort().pop();
+        if (start < end && entry.until > start) {
+          end = addDays(end, daysBetween(start, entry.until));
+          covered = entry.until;
+        }
+      });
+    return end;
+  }
+
   // Estado del período de un alumno.
   //   kind 'none'      → no está pagado (o "Sin cobro")
   //   kind 'no-start'  → pagado sin fecha de inicio (lo decide el entrenador)
@@ -124,8 +144,10 @@
     const counted = countUsed(dates, paidAt, today);
     const before = usedBefore(client);
     const used = counted + before;
-    const endDate = addDays(paidAt, PERIOD_DAYS); // ese día vuelve a Pendiente
-    const lastDay = addDays(paidAt, PERIOD_DAYS - 1); // último día cubierto ("hasta el …")
+    // v0.9.66: los días en pausa dentro del período corren el fin (no vence por días en pausa).
+    const endDate = periodEnd(client, paidAt); // ese día vuelve a Pendiente
+    const pausedDays = daysBetween(addDays(paidAt, PERIOD_DAYS), endDate);
+    const lastDay = addDays(endDate, -1); // último día cubierto ("hasta el …")
     const remaining = Math.max(0, total - used);
     const daysLeft = Math.max(0, daysBetween(today, endDate));
     const byClasses = used >= total;
@@ -142,6 +164,7 @@
       remaining,
       lastDay,
       endDate,
+      pausedDays,
       daysLeft,
       warn: remaining <= WARN_CLASSES || daysLeft <= WARN_DAYS
     };
@@ -314,6 +337,7 @@
     headline,
     classesForPeriod,
     countUsed,
+    periodEnd,
     evaluate,
     describe,
     notice,

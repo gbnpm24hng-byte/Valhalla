@@ -63,6 +63,8 @@
   const attendanceApi = window.VALHALLA.attendanceCore;
   // v0.9.65 · "Marcar asistencia" de la ficha = calendario del mes (attendance-calendar-core.js).
   const attendanceCalendarApi = window.VALHALLA.attendanceCalendarCore || null;
+  // v0.9.66 · Alumno "En pausa" con fecha de vuelta (pause-core.js).
+  const pauseApi = window.VALHALLA.pauseCore || null;
   // v0.9.61 · "Mi semana" en Hoy y "Mi horario de trabajo" en Ajustes (week-grid-core.js / week-grid.js).
   const weekApi = window.VALHALLA.weekGridCore;
   const weekImage = window.VALHALLA.weekGrid;
@@ -953,6 +955,18 @@
       return;
     }
     input.value = getTodayLocalDate();
+  }
+
+  // v0.9.66: en pausa esa fecha (de "Pausar" a la fecha de vuelta). Sin el campo, nunca.
+  function isClientPausedOn(client, dateValue = getTodayLocalDate()) {
+    return Boolean(pauseApi && client && pauseApi.isPaused(client, dateValue));
+  }
+
+  // v0.9.66: alumnos de las clases de una fecha (agenda, Hoy, Mi semana, Modo Grupo, avisos):
+  // los activos de siempre, menos los que están en pausa ese día. Progreso, programas y la
+  // Tarjeta del mes siguen con getActiveTrainingClients (una pausa no esconde su historia).
+  function getClassClients(dateValue = getTodayLocalDate()) {
+    return getActiveTrainingClients().filter((client) => !isClientPausedOn(client, dateValue));
   }
 
   function getActiveTrainingClients() {
@@ -3887,8 +3901,11 @@
       layoutToggle.disabled = locked;
     }
     if (els.groupSessionClients) {
-      const chips = activeClients.length
-        ? activeClients.map((client) => `
+      // v0.9.66: los que están en pausa ese día no se ofrecen (si ya estaban elegidos, siguen).
+      const groupDate = els.groupSessionDate?.value || getTodayLocalDate();
+      const offered = activeClients.filter((client) => !isClientPausedOn(client, groupDate) || groupSessionUi.selectedClientIds.includes(client.id));
+      const chips = offered.length
+        ? offered.map((client) => `
           <label class="group-session-client${groupSessionUi.selectedClientIds.includes(client.id) ? ' selected' : ''}" title="${escapeHtml(getClientDisplayName(client))}">
             <input type="checkbox" data-group-client="${escapeHtml(client.id)}" ${groupSessionUi.selectedClientIds.includes(client.id) ? 'checked' : ''} ${locked ? 'disabled' : ''}>
             <span>${escapeHtml(getClientDisplayName(client))}</span>
@@ -10372,6 +10389,11 @@
     if (client.client_status === 'inactive' || client.client_status === 'paused' || client.active === false) {
       return { tone: 'muted', label: client.client_status === 'paused' ? 'Pausado' : 'Inactivo' };
     }
+    // v0.9.66: "En pausa hasta 21 dic" (gris), mientras dure la pausa.
+    const pause = pauseApi ? pauseApi.current(client, getTodayLocalDate()) : null;
+    if (pause) {
+      return { tone: 'muted', label: pauseApi.label(pause), pause };
+    }
     if (client.client_status === 'uncertain' || client.payment_status === 'uncertain') {
       return { tone: 'warn', label: 'En duda' };
     }
@@ -10763,8 +10785,35 @@
     if (sheet.type === 'move') {
       return renderMoveSheet(client, sheet);
     }
+    if (sheet.type === 'pause') {
+      return pauseApi ? renderPauseSheet(client, sheet) : '';
+    }
     // El formulario de antes queda para "Vino a otra clase…" (con fecha y clase).
     return attendanceCalendarApi && !sheet.form ? renderAttendanceCalendar(client, sheet) : renderAttendanceSheet(client, sheet);
+  }
+
+  // v0.9.66 · "Pausar": fecha de vuelta (obligatoria) y motivo (opcional).
+  function renderPauseSheet(client, sheet) {
+    const id = escapeHtml(client.id);
+    const today = getTodayLocalDate();
+    const min = pauseApi.addDays(today, 1);
+    const max = pauseApi.addDays(today, pauseApi.MAX_DAYS);
+    const until = pauseApi.isDate(sheet.until) ? sheet.until : '';
+    const reason = sheet.reason || '';
+    const option = (value, label) => `<label class="client-sheet-option"><input type="radio" name="reason" value="${value}"${reason === value ? ' checked' : ''}> ${label}</label>`;
+    return `
+        <form class="client-sheet" data-ficha-sheet-form="pause" data-client-id="${id}">
+          <h3>Pausar</h3>
+          <label>Vuelve el<input type="date" name="until" value="${escapeHtml(until)}" min="${min}" max="${max}" required></label>
+          <div class="client-sheet-options" role="radiogroup" aria-label="Motivo (opcional)">
+            ${option('', 'Sin motivo')}${Object.entries(pauseApi.REASONS).map(([value, label]) => option(value, label)).join('')}
+          </div>
+          <p class="meta">Mientras dure no sale en Hoy, Mi semana, Modo Grupo ni en los avisos, y su pago no vence por días. Sigue en Alumnos. Vuelve solo ese día; "Reanudar" lo trae antes.</p>
+          <div class="inline-actions">
+            <button class="primary small" type="submit">Pausar</button>
+            <button class="secondary small" type="button" data-ficha-sheet-close>Cancelar</button>
+          </div>
+        </form>`;
   }
 
   // v0.9.65 · "Marcar asistencia": calendario del mes. Cada toque: vacío → ✓ Vino → ✗ No vino → vacío
@@ -10843,7 +10892,7 @@
   function readClientSheet(form) {
     const data = new FormData(form);
     const sheet = { ...(clientUi.sheet || {}) };
-    ['date', 'status', 'target', 'time', 'modality', 'mode', 'service', 'groupSize'].forEach((name) => {
+    ['date', 'status', 'target', 'time', 'modality', 'mode', 'service', 'groupSize', 'until', 'reason'].forEach((name) => {
       if (data.has(name)) {
         sheet[name] = String(data.get(name) || '');
       }
@@ -10884,6 +10933,18 @@
       const time = attendanceApi.cleanTime(sheet.time);
       return time ? { time, modality: sheet.modality === 'group' ? 'group' : 'personalized', groupSize: client.training_group_size || 2 } : null;
     };
+    if (form.getAttribute('data-ficha-sheet-form') === 'pause') {
+      const pauses = pauseApi ? pauseApi.withPause(client, { today, until: sheet.until, reason: sheet.reason }) : null;
+      if (!pauses) {
+        fichaToast('Elige la fecha de vuelta: desde mañana y hasta un año.', 'bad');
+        return;
+      }
+      updateClientLocal(clientId, () => ({ pauses }));
+      clientUi.sheet = null;
+      fichaToast(`${name}: en pausa hasta el ${pauseApi.shortDate(sheet.until)}.`);
+      renderClients();
+      return;
+    }
     if (form.getAttribute('data-ficha-sheet-form') === 'attendance') {
       const date = sheet.date;
       if (!attendanceApi.isDate(date) || date > today) {
@@ -10993,7 +11054,13 @@
         <div class="client-ficha-quick" data-ficha-quick>
           <button class="${clientUi.sheet?.clientId === client.id && clientUi.sheet.type === 'attendance' ? 'primary' : 'secondary'}" type="button" data-ficha-sheet="attendance" data-client-id="${id}">Marcar asistencia</button>
           <button class="${clientUi.sheet?.clientId === client.id && clientUi.sheet.type === 'move' ? 'primary' : 'secondary'}" type="button" data-ficha-sheet="move" data-client-id="${id}">Cambiar de clase</button>
+          ${pauseApi && !dot.pause ? `<button class="${clientUi.sheet?.clientId === client.id && clientUi.sheet.type === 'pause' ? 'primary' : 'secondary'} client-ficha-pause-btn" type="button" data-ficha-sheet="pause" data-client-id="${id}">Pausar</button>` : ''}
         </div>
+        ${dot.pause ? `
+        <div class="client-ficha-paused" data-ficha-paused>
+          <span><strong>${escapeHtml(dot.label)}</strong>${pauseApi.reasonLabel(dot.pause) ? ` · ${escapeHtml(pauseApi.reasonLabel(dot.pause))}` : ''}<span class="meta">No sale en Hoy, Mi semana ni Modo Grupo. Vuelve solo ese día.</span></span>
+          <button class="secondary small" type="button" data-ficha-resume="${id}">Reanudar</button>
+        </div>` : ''}
         ${renderClientSheet(client)}` : ''}
         ${shownNotes.length ? `
         <div class="client-ficha-internal">
@@ -11731,6 +11798,7 @@
             <span class="client-row-text">
               <span class="client-row-name">${name}</span>
               <span class="client-row-sub">${escapeHtml(getClientGroupLabel(client))}</span>
+              ${dot.pause ? `<span class="client-row-pause" data-client-pause>${escapeHtml(dot.label)}</span>` : ''}
               ${periodText ? `<span class="client-row-period client-period${periodTone}" data-client-period>${escapeHtml(periodText)}</span>` : ''}
             </span>
           </button>
@@ -12593,7 +12661,7 @@
       ['viernes', 'vie'], ['sabado', 'sab'], ['domingo', 'dom']
     ];
     const slotsByKey = new Map();
-    getActiveTrainingClients().forEach((client) => {
+    getClassClients(dateValue).forEach((client) => {
       // v0.9.56: "Cambiar de clase \u00b7 Solo un d\u00eda": ese d\u00eda va a esa clase y no a la suya.
       const move = attendanceApi ? attendanceApi.moveFor(client, dateValue) : null;
       let time;
@@ -12699,7 +12767,7 @@
   // 7 días o más. Los que nunca registraron nada no aparecen.
   function getInactiveTrainingClients(todayValue = getTodayLocalDate()) {
     const dayMs = 86400000;
-    return getActiveTrainingClients().map((client) => {
+    return getClassClients(todayValue).map((client) => {
       const last = getTrainingSessionsByClient(client.id)
         .filter((session) => session.date && session.date <= todayValue && getSessionExercises(session).some((exercise) => countExerciseSets(exercise) > 0))
         .map((session) => session.date)
@@ -12756,7 +12824,9 @@
     const lastNew = studentImportUi.lastNew;
     const newEl = document.getElementById('todayNewSetsNotice');
     if (newEl) {
-      const ids = (lastNew?.clientIds || []).filter((id) => getClientById(id));
+      // v0.9.66: solo alumnos activos y sin pausa (antes salía cualquiera, también un Inactivo).
+      const classIds = new Set(getClassClients(todayValue).map((client) => client.id));
+      const ids = (lastNew?.clientIds || []).filter((id) => classIds.has(id));
       newEl.innerHTML = lastNew && ids.length
         ? `<strong>${lastNew.count} ${lastNew.count === 1 ? 'registro nuevo' : 'registros nuevos'} de alumnos</strong><span>${getGroupShortNames(ids).map(escapeHtml).join(', ')}</span>`
         : '';
@@ -12766,7 +12836,7 @@
     const payEl = document.getElementById('todayPaymentNotice');
     if (payEl) {
       const items = periodApi ? (state.clients || [])
-        .filter((client) => client && client.client_status === 'active' && client.active !== false)
+        .filter((client) => client && client.client_status === 'active' && client.active !== false && !isClientPausedOn(client, todayValue))
         .map((client) => ({ client, text: periodApi.notice(getClientPaymentPeriod(client, todayValue)) }))
         .filter((item) => item.text) : [];
       const names = getGroupShortNames(items.map((item) => item.client.id));
@@ -12816,7 +12886,7 @@
       }).join('');
       const addOpen = todayAddOpen.has(slotId);
       const inClass = new Set(slot.students.map((student) => student.id));
-      const candidates = addOpen ? getActiveTrainingClients().filter((client) => !inClass.has(client.id))
+      const candidates = addOpen ? getClassClients(slot.dateValue).filter((client) => !inClass.has(client.id))
         .sort((a, b) => getClientDisplayName(a).localeCompare(getClientDisplayName(b), 'es')) : [];
       const addPanel = addOpen ? `
           <div class="today-add" data-today-add-panel>
@@ -12920,9 +12990,11 @@
       return `<button type="button" class="${classes}${cell.extra ? ' is-extra' : ''}" ${attrs}></button>`;
     }).join('')}`).join('');
     const noHour = grid.noHour;
+    // v0.9.66: la columna de hoy se marca con una línea a cada lado (encima de la grilla, sin tocar las celdas).
+    const todayCol = grid.columns.findIndex((column) => column.isToday);
     box.innerHTML = `
       <div class="tw-head"><h3 id="todayWeekTitle" class="tw-title">Mi semana</h3><span class="tw-range">${escapeHtml(weekApi.weekLabel(grid.dates).replace(/^Semana /, ''))}</span></div>
-      <div class="tw-grid" data-week-grid><span class="tw-corner"></span>${head}${body}</div>
+      <div class="tw-grid" data-week-grid><span class="tw-corner"></span>${head}${body}${todayCol >= 0 ? `<span class="tw-today-col" data-week-today-col style="--col:${todayCol}" aria-hidden="true"></span>` : ''}</div>
       <div class="tw-legend"><span><i class="tw-key is-busy"></i>Ocupado</span><span><i class="tw-key is-free"></i>Libre</span>${grid.configured ? '<span><i class="tw-key is-off"></i>Fuera de horario</span>' : ''}${hasBlocked ? '<span><i class="tw-key is-blocked"></i>Bloqueada</span>' : ''}</div>
       ${lines.length ? `<p class="tw-line" data-week-line>${lines.map((line) => `<span>${escapeHtml(line)}</span>`).join('')}</p>` : ''}
       ${menu && menu.actions.length ? `<div class="tw-menu" data-week-menu><strong data-week-menu-title>${escapeHtml(menu.title)}</strong><div class="tw-menu-actions">${menu.actions.map((action) => `<button class="secondary small" type="button" data-week-action="${action.id}">${escapeHtml(action.label)}</button>`).join('')}</div></div>` : ''}
@@ -15188,6 +15260,18 @@
       document.querySelector('[data-ficha-sheet-form]')?.scrollIntoView?.({ block: 'nearest' });
       return;
     }
+    // v0.9.66 · "Reanudar": la pausa termina hoy (vuelve a Hoy, Mi semana y Modo Grupo desde ya).
+    const fichaResume = target.closest('[data-ficha-resume]');
+    if (fichaResume && pauseApi) {
+      const clientId = fichaResume.getAttribute('data-ficha-resume');
+      const client = getClientById(clientId);
+      if (client) {
+        updateClientLocal(clientId, (current) => ({ pauses: pauseApi.withResume(current, getTodayLocalDate()) }));
+        fichaToast(`${getGroupShortName(clientId)}: volvió de la pausa.`);
+        renderClients();
+      }
+      return;
+    }
     const fichaAttClear = target.closest('[data-ficha-att-clear]');
     if (fichaAttClear) {
       const clientId = fichaAttClear.getAttribute('data-client-id');
@@ -16305,7 +16389,7 @@
   document.addEventListener('change', (event) => {
     const field = event.target;
     const form = field?.closest?.('[data-ficha-sheet-form]');
-    if (form && ['date', 'status', 'target', 'mode', 'modality'].includes(field.name)) {
+    if (form && ['date', 'status', 'target', 'mode', 'modality', 'until', 'reason'].includes(field.name)) {
       clientUi.sheet = readClientSheet(form);
       if (field.name === 'mode' || field.name === 'date') {
         delete clientUi.sheet.target;
