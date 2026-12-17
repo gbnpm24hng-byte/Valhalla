@@ -485,5 +485,10 @@
     closeModal();
   });
 
-  window.VALHALLA.invites = { renderSection, refresh, selfLogLabel };
+  // v0.9.67: isLinked = tiene cuenta activa (para "Quitar acceso" en el menú "⋯" de la ficha).
+  function isLinked(clientId) {
+    return ctx.links.has(clientId);
+  }
+
+  window.VALHALLA.invites = { renderSection, refresh, selfLogLabel, isLinked };
 })();

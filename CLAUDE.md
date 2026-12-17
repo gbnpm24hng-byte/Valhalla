@@ -119,6 +119,14 @@ Guarda primero en localStorage y sincroniza con Supabase (coach_state + tablas d
   Alumnos: etiqueta gris "En pausa hasta 21 dic"; ficha: "Pausar" (hoja) / "Reanudar". Pago:
   payment-period-core.periodEnd = paidAt + 28 + días en pausa dentro del período (no vence por días en pausa);
   el conteo de clases y paymentAutoPending no cambian. Lo prueba pw-pausa.
+- Ficha del alumno v0.9.67 (renderClientFicha en app.js): archivado (Inactivo, "Pausado" a mano o active false) =
+  franja gris "Inactivo · última sesión 1 dic" + "Reactivar" (client_status active, active true), tarjetas,
+  "Ver progreso" (solo lectura: trainingUi.readOnlyProgressId, sesiones sin abrir) y plegables; nada más.
+  Activo: menú "⋯" (clientUi.menuId: Pausar/Reanudar, Desactivar = confirm → client_status inactive, Quitar acceso
+  si invites.isLinked, con los atributos data-invite-*), fila Progreso · Vista alumno · Tarjeta del mes,
+  "✎ Mensaje del coach" plegado (clientUi.coachMsgOpenId; guardar lo pliega) y Publicar con
+  publish.renderStatus(..., { hideWhenPublished: true }) + publish.renderPublishedLine bajo el nombre.
+  Lo prueba pw-ficha-estado (capturas ficha-activo-390 / ficha-inactivo-390).
 - student-messages-core.js — v0.9.56: mensajes de la vista del alumno (máximo 2 en Hoy: coach, récord del último día,
   semana completa = días entrenados ≥ días con ejercicios del programa, racha 2/4/8; en Ejercicio: subió kg / reps /
   mismo peso) y saludo con el primer nombre. client.coachMessage (≤140) sube en coach_state y se publica en

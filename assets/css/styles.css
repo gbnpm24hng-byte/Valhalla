@@ -5568,3 +5568,36 @@ body.sv-preview-open { overflow: hidden; }
 .set-check-actions button { min-height: 52px; padding: 0 10px; border-radius: 12px; font-size: 1.02rem; font-weight: 800; }
 .set-check-yes { border: 1px solid #3A372E; background: #2B2922; color: #F4F1EA; }
 .set-check-alt { border: 0; background: #FFCC1A; color: #0E0E0C; }
+
+/* v0.9.67: ficha compacta según estado (activo / inactivo) */
+.client-ficha-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.client-ficha-more { flex: none; width: 44px; height: 40px; min-height: 0; padding: 0; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--sv-text); font-size: 1.35rem; font-weight: 800; line-height: 1; }
+.client-ficha-more.is-open { border-color: var(--sv-accent); color: var(--sv-accent); }
+.client-ficha-head { position: relative; }
+.client-ficha-menu { position: absolute; top: 46px; right: 0; z-index: 20; display: grid; min-width: 190px; padding: 6px; border: 1px solid var(--border); border-radius: 14px; background: var(--sv-card-2); box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45); }
+.client-ficha-menu button { min-height: 44px; padding: 0 12px; border: 0; border-radius: 10px; background: transparent; color: var(--sv-text); font-weight: 700; text-align: left; }
+.client-ficha-menu button:hover, .client-ficha-menu button:focus-visible { background: var(--surface-soft); }
+.client-ficha-menu .client-account-danger { color: var(--bad); }
+.client-ficha-published { margin: 0; font-size: 0.82rem; color: var(--muted); }
+.client-ficha-published .ok { color: var(--muted); }
+.client-ficha-published .ok::before { content: '● '; color: var(--ok); }
+.client-ficha-archived { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 6px 0 2px; padding: 10px 12px; border-radius: 12px; background: var(--surface-soft); color: var(--muted); font-size: 0.9rem; }
+.client-ficha-archived strong { color: var(--sv-text); }
+.client-ficha-archived button { flex: none; min-height: 40px; background: var(--sv-accent); color: var(--sv-ink); border-color: var(--sv-accent); font-weight: 800; }
+.client-ficha.is-archived .client-ficha-name { color: var(--muted); }
+.client-ficha-row { display: flex; gap: 8px; }
+.client-ficha-row button { flex: 1 1 0; min-width: 0; min-height: 42px; padding: 4px; font-size: 0.8rem; font-weight: 700; line-height: 1.15; white-space: normal; text-align: center; }
+.client-ficha-row button:disabled { opacity: 0.45; }
+.client-ficha.is-archived .client-ficha-row button { flex: 0 1 auto; padding: 0 16px; }
+.client-coach-fold { display: grid; gap: 6px; }
+.client-coach-toggle { justify-self: start; min-height: 40px; padding: 0 4px; border: 0; background: transparent; color: var(--sv-accent); font-weight: 700; }
+.client-coach-preview { margin: 0; padding-left: 4px; color: var(--muted); font-size: 0.88rem; font-style: italic; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.client-ficha > .client-publish { margin-top: 0; padding: 10px 12px; border: 1px solid var(--sv-accent); border-radius: 14px; background: var(--surface); }
+.client-ficha > .client-publish button { background: var(--sv-accent); color: var(--sv-ink); border-color: var(--sv-accent); font-weight: 700; }
+.client-ficha > .client-publish button:disabled { opacity: 0.55; }
+.client-ficha-nopub { margin: 0; font-size: 0.85rem; }
+.client-ficha .client-account { gap: 6px; margin-top: 0; padding: 10px 12px; }
+.client-ficha .client-account h3 { font-size: 0.85rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.client-ficha .client-account .client-selflog { margin: 2px 0; }
+.client-ficha .client-account .client-account-buttons button { min-height: 40px; }
+.client-ficha .client-account .client-account-danger { min-height: 32px; font-size: 0.85rem; }

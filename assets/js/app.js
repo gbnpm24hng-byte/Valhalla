@@ -5420,6 +5420,11 @@
   function setTrainingView(viewName) {
     const previousView = trainingUi.activeTrainingView;
     trainingUi.activeTrainingView = viewName;
+    // v0.9.67: Progreso de un alumno inactivo (solo lectura) vale solo mientras se mira Progreso
+    // (renderTrainings vuelve a llamar aquí con la misma vista; la barra y "Más" lo limpian).
+    if (viewName !== 'progress') {
+      trainingUi.readOnlyProgressId = '';
+    }
     // Cada vez que se abre Modo Grupo parte con la fecha de HOY (hora local), salvo que haya
     // algo escrito sin confirmar (p. ej. un borrador retomado de otro día): eso no se mezcla.
     if (viewName === 'group' && previousView !== 'group' && !groupHasUnconfirmed()) {
@@ -10999,6 +11004,7 @@
   function saveCoachMessage(clientId, text) {
     const clean = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 140);
     updateClientLocal(clientId, () => ({ coachMessage: clean || undefined }));
+    clientUi.coachMsgOpenId = '';
     fichaToast(clean ? 'Mensaje guardado. Publica para que le llegue.' : 'Mensaje borrado. Publica para quitárselo.');
     renderClients();
   }
@@ -11033,28 +11039,91 @@
           ${open ? `<div class="client-fold-body">${body}</div>` : ''}
         </details>`;
     const shownNotes = notes.slice(0, 5);
-
-    return `
-      <section class="client-ficha" data-client-detail-panel="${id}" data-client-panel-type="details" aria-label="Ficha de ${name}">
-        <button class="ghost client-back" type="button" data-client-back>◀ Alumnos</button>
-        <header class="client-ficha-head">
-          <p class="client-ficha-state"><span class="client-dot ${dot.tone}" aria-hidden="true"></span>${escapeHtml(dot.label)}</p>
-          <h2 class="client-ficha-name">${name}</h2>
-          <div class="client-ficha-sub">${escapeHtml(getClientGroupLabel(client))}</div>
-          ${renderClientPayLine(client)}
-          <p class="client-ficha-program">${assignment ? `<span class="meta">Programa actual</span> <strong>${escapeHtml(assignment.programName || 'Programa')}</strong>` : '<span class="meta">Sin programa asignado</span>'}</p>
-        </header>
+    // v0.9.67: ficha según estado. Archivado (Inactivo, "Pausado" a mano o active false) = solo mirar:
+    // franja gris con "Reactivar", tarjetas, "Ver progreso" (solo lectura) y los plegables.
+    const archived = client.client_status === 'inactive' || client.client_status === 'paused' || client.active === false;
+    const publishApi = window.VALHALLA.publish;
+    const invitesApi = window.VALHALLA.invites;
+    const linked = Boolean(invitesApi?.isLinked?.(client.id));
+    const menuOpen = !archived && clientUi.menuId === client.id;
+    const msgOpen = clientUi.coachMsgOpenId === client.id;
+    const message = String(client.coachMessage || '');
+    const inviteAttrs = `data-invite-client="${id}" data-invite-name="${name}" data-invite-phone="${escapeHtml(normalizeChileanPhoneForWhatsApp(client.phone) || '')}"`;
+    const sheetClass = (type) => (clientUi.sheet?.clientId === client.id && clientUi.sheet.type === type ? 'primary' : 'secondary');
+    const folds_ = `
+        <div class="client-folds">
+          ${fold('program', 'data-client-fold="program"', 'Programa actual', renderClientProgramFold(client, assignment), folds.program)}
+          ${fold('sports', `data-client-sports="${id}"`, 'Ficha deportiva', renderSportsProfilePanel(client), folds.sports)}
+          ${fold('data', 'data-client-fold="data"', 'Datos y pagos', renderClientDetailFields(client) + renderClientPayToggle(client), folds.data)}
+          ${fold('edit', `data-client-edit="${id}"`, 'Editar', '<div data-client-edit-slot></div>', editing)}
+        </div>`;
+    const statsHtml = `
         <div class="client-ficha-stats">
           <div class="client-stat"><small>Asistencia últimas 4 semanas</small><strong>${escapeHtml(stats.attendance)}</strong></div>
           <div class="client-stat"><small>Récords este mes</small><strong>${escapeHtml(stats.records)}</strong></div>
         </div>
         <p class="client-ficha-last">Última sesión: <strong>${escapeHtml(stats.lastSession)}</strong></p>
-        ${stats.lastFreeExercises ? `<p class="client-ficha-last client-ficha-free" data-ficha-free>Libre: ${escapeHtml(stats.lastFreeExercises)}</p>` : ''}
+        ${stats.lastFreeExercises ? `<p class="client-ficha-last client-ficha-free" data-ficha-free>Libre: ${escapeHtml(stats.lastFreeExercises)}</p>` : ''}`;
+    const notesHtml = `
+        ${shownNotes.length ? `
+        <div class="client-ficha-internal">
+          <h3>Notas internas</h3>
+          <ul>${shownNotes.map((note) => `<li>${escapeHtml(note.text)}<span class="meta">${escapeHtml(note.meta)}</span></li>`).join('')}</ul>
+          ${notes.length > shownNotes.length ? `<p class="meta">y ${notes.length - shownNotes.length} más.</p>` : ''}
+        </div>` : ''}
+        ${renderClientRecentPain(client)}`;
+    const programLine = `<p class="client-ficha-program">${assignment ? `<span class="meta">Programa actual</span> <strong>${escapeHtml(assignment.programName || 'Programa')}</strong>` : '<span class="meta">Sin programa asignado</span>'}</p>`;
+
+    if (archived) {
+      const last = stats.lastSession && stats.lastSession !== '—' ? `última sesión ${stats.lastSession.split(' · ')[0]}` : 'sin sesiones';
+      return `
+      <section class="client-ficha is-archived" data-client-detail-panel="${id}" data-client-panel-type="details" data-ficha-state="archived" aria-label="Ficha de ${name}">
+        <button class="ghost client-back" type="button" data-client-back>◀ Alumnos</button>
+        <header class="client-ficha-head">
+          <h2 class="client-ficha-name">${name}</h2>
+          <div class="client-ficha-archived" data-ficha-archived>
+            <span><strong>${escapeHtml(dot.label)}</strong> · ${escapeHtml(last)}</span>
+            <button class="secondary small" type="button" data-ficha-reactivate="${id}">Reactivar</button>
+          </div>
+          <div class="client-ficha-sub">${escapeHtml(getClientGroupLabel(client))}</div>
+          ${programLine}
+        </header>
+        ${statsHtml}
+        <div class="client-ficha-row">
+          <button class="secondary small" type="button" data-client-progress="${id}">Ver progreso</button>
+        </div>
+        ${notesHtml}
+        ${folds_}
+      </section>`;
+    }
+
+    return `
+      <section class="client-ficha" data-client-detail-panel="${id}" data-client-panel-type="details" data-ficha-state="active" aria-label="Ficha de ${name}">
+        <button class="ghost client-back" type="button" data-client-back>◀ Alumnos</button>
+        <header class="client-ficha-head">
+          <div class="client-ficha-top">
+            <p class="client-ficha-state"><span class="client-dot ${dot.tone}" aria-hidden="true"></span>${escapeHtml(dot.label)}</p>
+            <button class="client-ficha-more${menuOpen ? ' is-open' : ''}" type="button" data-ficha-menu-toggle="${id}" aria-haspopup="menu" aria-expanded="${menuOpen}" aria-label="Más acciones">⋯</button>
+          </div>
+          ${menuOpen ? `
+          <div class="client-ficha-menu" role="menu" data-ficha-menu="${id}">
+            ${pauseApi ? (dot.pause
+              ? `<button type="button" role="menuitem" data-ficha-resume="${id}">Reanudar</button>`
+              : `<button type="button" role="menuitem" data-ficha-sheet="pause" data-client-id="${id}">Pausar</button>`) : ''}
+            <button type="button" role="menuitem" data-ficha-deactivate="${id}">Desactivar</button>
+            ${linked ? `<button class="client-account-danger" type="button" role="menuitem" data-invite-unlink ${inviteAttrs}>Quitar acceso</button>` : ''}
+          </div>` : ''}
+          <h2 class="client-ficha-name">${name}</h2>
+          ${assignment && publishApi?.renderPublishedLine ? publishApi.renderPublishedLine(client.id, assignment) : ''}
+          <div class="client-ficha-sub">${escapeHtml(getClientGroupLabel(client))}</div>
+          ${renderClientPayLine(client)}
+          ${programLine}
+        </header>
+        ${statsHtml}
         ${attendanceApi ? `
         <div class="client-ficha-quick" data-ficha-quick>
-          <button class="${clientUi.sheet?.clientId === client.id && clientUi.sheet.type === 'attendance' ? 'primary' : 'secondary'}" type="button" data-ficha-sheet="attendance" data-client-id="${id}">Marcar asistencia</button>
-          <button class="${clientUi.sheet?.clientId === client.id && clientUi.sheet.type === 'move' ? 'primary' : 'secondary'}" type="button" data-ficha-sheet="move" data-client-id="${id}">Cambiar de clase</button>
-          ${pauseApi && !dot.pause ? `<button class="${clientUi.sheet?.clientId === client.id && clientUi.sheet.type === 'pause' ? 'primary' : 'secondary'} client-ficha-pause-btn" type="button" data-ficha-sheet="pause" data-client-id="${id}">Pausar</button>` : ''}
+          <button class="${sheetClass('attendance')}" type="button" data-ficha-sheet="attendance" data-client-id="${id}">Marcar asistencia</button>
+          <button class="${sheetClass('move')}" type="button" data-ficha-sheet="move" data-client-id="${id}">Cambiar de clase</button>
         </div>
         ${dot.pause ? `
         <div class="client-ficha-paused" data-ficha-paused>
@@ -11062,30 +11131,20 @@
           <button class="secondary small" type="button" data-ficha-resume="${id}">Reanudar</button>
         </div>` : ''}
         ${renderClientSheet(client)}` : ''}
-        ${shownNotes.length ? `
-        <div class="client-ficha-internal">
-          <h3>Notas internas</h3>
-          <ul>${shownNotes.map((note) => `<li>${escapeHtml(note.text)}<span class="meta">${escapeHtml(note.meta)}</span></li>`).join('')}</ul>
-          ${notes.length > shownNotes.length ? `<p class="meta">y ${notes.length - shownNotes.length} más.</p>` : ''}
-        </div>` : ''}
-        ${renderClientRecentPain(client)}
-        <div class="client-ficha-actions">
-          ${renderCoachMessageForm(client)}
-          ${assignment && window.VALHALLA.publish ? window.VALHALLA.publish.renderStatus(client.id, assignment) : '<p class="meta">Para publicar al alumno, primero asígnale un programa.</p>'}
-          <div class="client-ficha-buttons">
-            <button class="secondary" type="button" data-client-progress="${id}" ${canProgress ? '' : 'disabled'}>Ver progreso</button>
-            <button class="secondary" type="button" data-client-student-view="${id}" ${canStudentView ? '' : 'disabled'}>Vista alumno</button>
-            ${cardCoreApi && cardApi ? `<button class="secondary" type="button" data-client-card-month="${id}" ${canProgress ? '' : 'disabled'}>Tarjeta del mes</button>` : ''}
-          </div>
-          ${canStudentView ? '' : '<p class="meta">Vista alumno y Progreso: disponibles para alumnos activos.</p>'}
+        <div class="client-ficha-row" data-ficha-buttons>
+          <button class="secondary small" type="button" data-client-progress="${id}" ${canProgress ? '' : 'disabled'}>Progreso</button>
+          <button class="secondary small" type="button" data-client-student-view="${id}" ${canStudentView ? '' : 'disabled'}>Vista alumno</button>
+          ${cardCoreApi && cardApi ? `<button class="secondary small" type="button" data-client-card-month="${id}" ${canProgress ? '' : 'disabled'}>Tarjeta del mes</button>` : ''}
         </div>
-        ${window.VALHALLA.invites ? window.VALHALLA.invites.renderSection(client, { name: getClientDisplayName(client), phone: normalizeChileanPhoneForWhatsApp(client.phone) }) : ''}
-        <div class="client-folds">
-          ${fold('program', 'data-client-fold="program"', 'Programa actual', renderClientProgramFold(client, assignment), folds.program)}
-          ${fold('sports', `data-client-sports="${id}"`, 'Ficha deportiva', renderSportsProfilePanel(client), folds.sports)}
-          ${fold('data', 'data-client-fold="data"', 'Datos y pagos', renderClientDetailFields(client) + renderClientPayToggle(client), folds.data)}
-          ${fold('edit', `data-client-edit="${id}"`, 'Editar', '<div data-client-edit-slot></div>', editing)}
+        <div class="client-coach-fold" data-coach-msg-fold="${id}">
+          <button class="ghost small client-coach-toggle" type="button" data-coach-msg-toggle="${id}" aria-expanded="${msgOpen}">✎ Mensaje del coach</button>
+          ${message && !msgOpen ? `<p class="client-coach-preview" data-coach-msg-preview>“${escapeHtml(message.length > 60 ? `${message.slice(0, 57).trimEnd()}…` : message)}”</p>` : ''}
+          ${msgOpen ? renderCoachMessageForm(client) : ''}
         </div>
+        ${assignment && publishApi ? publishApi.renderStatus(client.id, assignment, { hideWhenPublished: true }) : (assignment ? '' : '<p class="meta client-ficha-nopub">Para publicar al alumno, primero asígnale un programa.</p>')}
+        ${notesHtml}
+        ${invitesApi ? invitesApi.renderSection(client, { name: getClientDisplayName(client), phone: normalizeChileanPhoneForWhatsApp(client.phone) }) : ''}
+        ${folds_}
       </section>`;
   }
 
@@ -11105,6 +11164,8 @@
     }
     clientUi.detailId = clientId;
     clientUi.folds = foldKey ? { [foldKey]: true } : {};
+    clientUi.menuId = '';
+    clientUi.coachMsgOpenId = '';
     // v0.9.49: "Cuenta de la app" se vuelve a consultar al abrir la ficha.
     window.VALHALLA.invites?.refresh?.(clientId);
     renderClients();
@@ -11191,6 +11252,22 @@
 
   // "Progreso" en la tarjeta de un alumno: la vista Progreso de siempre, con ese alumno elegido.
   function openClientProgress(clientId) {
+    // v0.9.67: un alumno inactivo no está en la lista de activos: su Progreso se abre en solo lectura,
+    // sin cambiar el alumno elegido en las pantallas que editan sesiones.
+    if (!getActiveTrainingClients().some((client) => client.id === clientId)) {
+      if (!getClientById(clientId)) {
+        return;
+      }
+      progressUi.clientId = '';
+      trainingUi.returnToProgress = false;
+      trainingUi.activeTrainingView = 'progress';
+      trainingUi.readOnlyProgressId = clientId;
+      show('trainings');
+      renderTrainings();
+      window.scrollTo(0, 0);
+      return;
+    }
+    trainingUi.readOnlyProgressId = '';
     trainingUi.selectedClientId = clientId;
     trainingUi.selectedExercise = '';
     if (els.historyExercise) {
@@ -11207,6 +11284,7 @@
 
   // "‹ Ficha": vuelve a la ficha del mismo alumno.
   function closeClientProgress(clientId) {
+    trainingUi.readOnlyProgressId = '';
     clientUi.detailId = clientId || '';
     clientUi.folds = {};
     show('clients');
@@ -11406,7 +11484,7 @@
     const circuitLines = circuitsApi && Array.isArray(session.circuits) ? session.circuits.map(circuitsApi.formatSessionEntry).filter(Boolean) : [];
     const routine = getSessionRoutineLabel(session);
     return `
-          <button class="pg-session" type="button" data-training-open-session="${escapeHtml(session.id)}">
+          <button class="pg-session" type="button" data-training-open-session="${escapeHtml(session.id)}"${trainingUi.readOnlyProgressId ? ' disabled' : ''}>
             <span class="pg-session-date"><span class="pg-session-day">${valid ? date.getDate() : '—'}</span><span class="pg-session-month">${valid ? FICHA_MONTHS[date.getMonth()].toUpperCase() : ''}</span></span>
             <span class="pg-session-body">
               <span class="pg-session-title">${escapeHtml(session.title || 'Sesión')}${valid ? ` · ${PG_WEEKDAYS[date.getDay()]}` : ''}</span>
@@ -13436,7 +13514,7 @@
       trainingUi.selectedExercise = els.historyExercise.value || trainingUi.selectedExercise || '';
     }
 
-    renderProgressScreen(selectedClientId);
+    renderProgressScreen(trainingUi.activeTrainingView === 'progress' && trainingUi.readOnlyProgressId ? trainingUi.readOnlyProgressId : selectedClientId);
     renderSessionStatusActions(selectedSession);
 
     const activeExercises = getSessionExercises(selectedSession);
@@ -15031,6 +15109,7 @@
       }
       show(navButton.getAttribute('data-nav'));
       if (navButton.hasAttribute('data-nav-view')) {
+        trainingUi.readOnlyProgressId = '';
         setTrainingView(navButton.getAttribute('data-nav-view'));
         window.scrollTo(0, 0);
       }
@@ -15138,6 +15217,10 @@
     }
     const progressSession = target.closest('.pg-session[data-training-open-session]');
     if (progressSession) {
+      // v0.9.67: Progreso de un alumno inactivo es solo lectura (no abre el editor de la sesión).
+      if (trainingUi.readOnlyProgressId) {
+        return;
+      }
       openTrainingSession(progressSession.getAttribute('data-training-open-session'), true);
       return;
     }
@@ -15208,6 +15291,54 @@
     // Ficha del alumno: "◀ Alumnos" y los plegables (Programa actual, Ficha deportiva,
     // Datos y pagos, Editar). El botón "Cerrar ficha deportiva" del panel también la pliega.
     // v0.9.56 · Ficha: "Marcar asistencia", "Cambiar de clase" y "Mensaje del coach".
+    // v0.9.67 · Menú "⋯" (Pausar/Reanudar, Desactivar, Quitar acceso), "Reactivar" y "✎ Mensaje del coach".
+    const fichaMenuToggle = target.closest('[data-ficha-menu-toggle]');
+    if (fichaMenuToggle) {
+      const clientId = fichaMenuToggle.getAttribute('data-ficha-menu-toggle');
+      clientUi.menuId = clientUi.menuId === clientId ? '' : clientId;
+      renderClients();
+      return;
+    }
+    if (target.closest('[data-ficha-menu]')) {
+      // Elegir una opción cierra el menú. "Quitar acceso" lo atiende invites.js (su propio aviso).
+      clientUi.menuId = '';
+      if (target.closest('[data-invite-unlink]')) {
+        return;
+      }
+    }
+    const fichaDeactivate = target.closest('[data-ficha-deactivate]');
+    if (fichaDeactivate) {
+      const clientId = fichaDeactivate.getAttribute('data-ficha-deactivate');
+      const client = getClientById(clientId);
+      if (client && window.confirm(`¿Desactivar a ${getClientDisplayName(client)}? Queda Inactivo: sale de Hoy, Mi semana y Modo Grupo. Su historial se conserva y puedes reactivarlo.`)) {
+        clientUi.sheet = null;
+        clientUi.coachMsgOpenId = '';
+        updateClientLocal(clientId, () => ({ client_status: 'inactive' }));
+        fichaToast(`${getGroupShortName(clientId)}: quedó Inactivo.`);
+      }
+      renderClients();
+      return;
+    }
+    const fichaReactivate = target.closest('[data-ficha-reactivate]');
+    if (fichaReactivate) {
+      const clientId = fichaReactivate.getAttribute('data-ficha-reactivate');
+      if (getClientById(clientId)) {
+        updateClientLocal(clientId, () => ({ client_status: 'active', active: true }));
+        fichaToast(`${getGroupShortName(clientId)}: activo otra vez.`);
+        renderClients();
+      }
+      return;
+    }
+    const coachMsgToggle = target.closest('[data-coach-msg-toggle]');
+    if (coachMsgToggle) {
+      const clientId = coachMsgToggle.getAttribute('data-coach-msg-toggle');
+      clientUi.coachMsgOpenId = clientUi.coachMsgOpenId === clientId ? '' : clientId;
+      renderClients();
+      if (clientUi.coachMsgOpenId) {
+        document.querySelector(`[data-coach-msg-form="${clientId}"] textarea`)?.focus?.({ preventScroll: true });
+      }
+      return;
+    }
     const fichaSheetButton = target.closest('[data-ficha-sheet]');
     if (fichaSheetButton) {
       const type = fichaSheetButton.getAttribute('data-ficha-sheet');
@@ -15553,6 +15684,7 @@
     }
 
     if (trainingViewButton) {
+      trainingUi.readOnlyProgressId = '';
       setTrainingView(trainingViewButton.getAttribute('data-training-view') || 'today');
       return;
     }

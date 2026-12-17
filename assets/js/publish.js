@@ -109,8 +109,21 @@
   }
 
   // HTML del indicador y del botón para la tarjeta del cliente (lo usa app.js).
-  function renderStatus(clientId, assignment) {
+  // v0.9.67: ficha compacta. Al día = línea chica "Publicado hace 5 min." bajo el nombre (sin franja).
+  function renderPublishedLine(clientId, assignment) {
+    if (statusOf(clientId, assignment) !== 'published' || ctx.busyClientId === clientId) {
+      return '';
+    }
+    const published = ctx.published.get(clientId);
+    return `<p class="client-ficha-published" data-publish-status="${escapeHtml(clientId)}" data-publish-state="published"><span class="ok">Publicado ${escapeHtml(relativeTime(published.publishedAt))}.</span></p>`;
+  }
+
+  // options.hideWhenPublished (v0.9.67, ficha): sin franja si está al día (lo dice renderPublishedLine).
+  function renderStatus(clientId, assignment, options = {}) {
     if (!assignment) {
+      return '';
+    }
+    if (options.hideWhenPublished && statusOf(clientId, assignment) === 'published' && ctx.busyClientId !== clientId) {
       return '';
     }
     let status;
@@ -406,5 +419,5 @@
     }
   }
 
-  window.VALHALLA.publish = { renderStatus, publish, isPublished, statusOf, isBusy, loadPreview };
+  window.VALHALLA.publish = { renderStatus, renderPublishedLine, publish, isPublished, statusOf, isBusy, loadPreview };
 })();
