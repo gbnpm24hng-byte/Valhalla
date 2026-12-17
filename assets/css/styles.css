@@ -5371,6 +5371,33 @@ body.sv-preview-open { overflow: hidden; }
 .client-sheet-day:has(input:checked) { background: var(--sv-accent); border-color: var(--sv-accent); color: var(--sv-ink); }
 .client-sheet-moves { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; font-size: 0.86rem; }
 .client-sheet-moves li { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+
+/* v0.9.65 · "Marcar asistencia": calendario del mes en la ficha */
+.att-cal .att-cal-pay-line { margin: 0; }
+.att-cal-head { display: grid; grid-template-columns: 44px 1fr 44px; align-items: center; gap: 6px; text-align: center; }
+.att-cal-nav { min-height: 44px; padding: 0; font-size: 1rem; }
+.att-cal-nav:disabled { opacity: 0.3; cursor: default; }
+.att-cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+.att-cal-wd { text-align: center; font-size: 0.72rem; font-weight: 700; color: var(--muted); padding-bottom: 2px; }
+.att-cal-cell { position: relative; display: grid; grid-template-rows: auto auto; place-items: center; align-content: center; gap: 0; min-width: 0; min-height: 46px; padding: 2px 0; border-radius: 10px; border: 1.5px solid transparent; background: var(--surface); color: var(--text); font: inherit; cursor: pointer; }
+.att-cal-cell.is-out { background: transparent; border: 0; cursor: default; }
+.att-cal-cell.is-scheduled { border-color: var(--muted); }
+.att-cal-cell.is-today .att-cal-num { color: var(--sv-accent); text-decoration: underline; text-underline-offset: 2px; }
+.att-cal-num { font-size: 0.86rem; font-weight: 700; line-height: 1.1; }
+.att-cal-mark { min-height: 1em; font-size: 0.9rem; font-weight: 800; line-height: 1; }
+.att-cal-cell.is-attended { background: var(--success); border-color: var(--success); color: var(--sv-ink); }
+.att-cal-cell.is-attended.is-scheduled { box-shadow: inset 0 0 0 1.5px var(--sv-ink); }
+.att-cal-cell.is-no-show { background: var(--surface-soft); color: var(--muted); }
+.att-cal-cell.is-no-show .att-cal-num { text-decoration: line-through; }
+.att-cal-cell.is-rescheduled { color: var(--muted); }
+.att-cal-cell:disabled { opacity: 0.35; cursor: default; }
+.att-cal-cell[aria-disabled="true"] { cursor: default; }
+.att-cal-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: currentColor; vertical-align: middle; }
+.att-cal-cell .att-cal-dot { position: absolute; left: 5px; top: 5px; }
+.att-cal-pay { position: absolute; right: 3px; top: 1px; font-size: 0.68rem; font-weight: 800; color: var(--sv-accent); }
+.att-cal-cell.is-pay-start { outline: 2px solid var(--sv-accent); outline-offset: -2px; }
+.att-cal-cell.is-attended .att-cal-pay { color: var(--sv-ink); }
+.att-cal-legend { line-height: 1.35; }
 .client-coach-msg { display: grid; gap: 6px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); }
 .client-coach-msg label { font-weight: 700; }
 .client-coach-msg label .meta { font-weight: 400; font-size: 0.78rem; }

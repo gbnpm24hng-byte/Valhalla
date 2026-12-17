@@ -61,6 +61,8 @@
   // v0.9.56 · Asistencia ("Vino", "No vino", "Vino a otra clase") y cambios de clase
   // ("Solo un día" / "Desde ahora") (attendance-core.js).
   const attendanceApi = window.VALHALLA.attendanceCore;
+  // v0.9.65 · "Marcar asistencia" de la ficha = calendario del mes (attendance-calendar-core.js).
+  const attendanceCalendarApi = window.VALHALLA.attendanceCalendarCore || null;
   // v0.9.61 · "Mi semana" en Hoy y "Mi horario de trabajo" en Ajustes (week-grid-core.js / week-grid.js).
   const weekApi = window.VALHALLA.weekGridCore;
   const weekImage = window.VALHALLA.weekGrid;
@@ -10237,6 +10239,10 @@
         today: getTodayLocalDate()
       });
       periodFields = paidAt ? { ...periodFields, paidAt } : periodApi.closePeriod(periodFields);
+      // v0.9.65: si cambié a mano el estado o el inicio del pago, el Pendiente automático ya no se revierte.
+      if (!periodApi.keepsAutoPending({ prevStatus: existingClient?.payment_status || '', nextStatus: paymentStatus, prevPaidAt: existingClient?.paidAt, nextPaidAt: periodFields.paidAt })) {
+        delete periodFields.paymentAutoPending;
+      }
       // v0.9.56: "Clases ya usadas antes de anotar" (0 o vacío = sin el campo).
       const before = periodApi.parseUsedBefore(payload.classesUsedBefore);
       if (before) {
@@ -10488,10 +10494,22 @@
     const today = getTodayLocalDate();
     const changed = new Map();
     state.clients = state.clients.map((client) => {
-      if (!client || client.payment_status !== 'paid' || getClientPaymentPeriod(client, today).kind !== 'due') {
+      // v0.9.65: Pendiente puesto solo por las clases y ya no se usaron todas (se quitó una marca
+      // en el calendario o en Hoy) → vuelve a Pagado con el mismo inicio del pago.
+      if (client && periodApi.isAutoPending && periodApi.isAutoPending(client)) {
+        const restored = periodApi.restoreAutoPending(client, getClientPaymentPeriod({ ...client, payment_status: 'paid' }, today));
+        if (!restored) {
+          return client;
+        }
+        const normalized = normalizeClientRecord(restored);
+        changed.set(normalized.id, normalized);
+        return normalized;
+      }
+      const info = client && client.payment_status === 'paid' ? getClientPaymentPeriod(client, today) : null;
+      if (!info || info.kind !== 'due') {
         return client;
       }
-      const normalized = normalizeClientRecord({ ...client, payment_status: 'pending' });
+      const normalized = normalizeClientRecord(periodApi.toAutoPending ? periodApi.toAutoPending(client, info, today) : { ...client, payment_status: 'pending' });
       changed.set(normalized.id, normalized);
       return normalized;
     });
@@ -10742,7 +10760,68 @@
     if (!attendanceApi || !sheet || sheet.clientId !== client.id) {
       return '';
     }
-    return sheet.type === 'move' ? renderMoveSheet(client, sheet) : renderAttendanceSheet(client, sheet);
+    if (sheet.type === 'move') {
+      return renderMoveSheet(client, sheet);
+    }
+    // El formulario de antes queda para "Vino a otra clase…" (con fecha y clase).
+    return attendanceCalendarApi && !sheet.form ? renderAttendanceCalendar(client, sheet) : renderAttendanceSheet(client, sheet);
+  }
+
+  // v0.9.65 · "Marcar asistencia": calendario del mes. Cada toque: vacío → ✓ Vino → ✗ No vino → vacío
+  // (markClientAttendance, la misma marca de Hoy). Días con series = Vino con punto, no se cambian.
+  // Arriba, el mismo conteo del pago de la ficha (getClientPaymentPeriod).
+  function renderAttendanceCalendar(client, sheet) {
+    const id = escapeHtml(client.id);
+    const today = getTodayLocalDate();
+    const cal = attendanceCalendarApi.build({
+      month: sheet.month,
+      today,
+      entries: attendanceApi.entries(client),
+      setDates: getClientClassDates(client, today).sessions.map((session) => session.date),
+      weekdays: getClientAgendaWeekdays(client),
+      paidAt: periodApi && periodApi.isDate(client.paidAt) ? client.paidAt : ''
+    });
+    const pay = periodApi
+      ? attendanceCalendarApi.payLine(
+        client,
+        getClientPaymentPeriod(client, today),
+        client.payment_status === 'pending' && client.paidAt ? getClientPaymentPeriod({ ...client, payment_status: 'paid' }, today) : null,
+        periodApi.shortDate
+      )
+      : null;
+    const mark = { attended: '✓', no_show: '✗', rescheduled: 'R' };
+    const cell = (day) => {
+      if (!day) {
+        return '<span class="att-cal-cell is-out" aria-hidden="true"></span>';
+      }
+      const classes = ['att-cal-cell', day.status ? `is-${day.status.replace('_', '-')}` : 'is-empty'];
+      if (day.scheduled) classes.push('is-scheduled');
+      if (day.today) classes.push('is-today');
+      if (day.withSets) classes.push('is-sets');
+      if (day.payStart) classes.push('is-pay-start');
+      return `<button class="${classes.join(' ')}" type="button" data-ficha-cal-day="${day.date}" data-client-id="${id}" data-status="${day.status}"${day.future ? ' disabled' : ''}${day.locked ? ' aria-disabled="true"' : ''} aria-label="${escapeHtml(attendanceCalendarApi.cellLabel(day))}">`
+        + `<span class="att-cal-num">${day.day}</span><span class="att-cal-mark" aria-hidden="true">${mark[day.status] || ''}</span>`
+        + `${day.withSets ? '<span class="att-cal-dot" aria-hidden="true"></span>' : ''}${day.payStart ? '<span class="att-cal-pay" aria-hidden="true">$</span>' : ''}</button>`;
+    };
+    return `
+        <div class="client-sheet att-cal" data-ficha-calendar data-client-id="${id}" data-month="${cal.month}">
+          <h3>Marcar asistencia</h3>
+          ${pay ? `<p class="client-ficha-pay is-${escapeHtml(pay.tone)} att-cal-pay-line" data-ficha-cal-pay aria-live="polite">${escapeHtml(pay.text)}</p>` : ''}
+          <div class="att-cal-head">
+            <button class="ghost small att-cal-nav" type="button" data-ficha-cal-month="${cal.prevMonth}" data-client-id="${id}" aria-label="Mes anterior">◀</button>
+            <strong data-ficha-cal-title>${escapeHtml(cal.title)}</strong>
+            <button class="ghost small att-cal-nav" type="button" data-ficha-cal-month="${cal.nextMonth}" data-client-id="${id}" aria-label="Mes siguiente"${cal.nextMonth ? '' : ' disabled'}>▶</button>
+          </div>
+          <div class="att-cal-grid" role="group" aria-label="Asistencia de ${escapeHtml(cal.title)}">
+            ${attendanceCalendarApi.WEEKDAY_LETTERS.map((letter) => `<span class="att-cal-wd" aria-hidden="true">${letter}</span>`).join('')}
+            ${cal.weeks.map((week) => week.map(cell).join('')).join('')}
+          </div>
+          <p class="meta att-cal-legend">Toca un día: ✓ Vino → ✗ No vino → vacío. <span class="att-cal-dot" aria-hidden="true"></span> con series (ya cuenta) · borde = su día · $ inicio del pago. "No vino" nunca descuenta.</p>
+          <div class="inline-actions">
+            <button class="secondary small" type="button" data-ficha-sheet-close>Listo</button>
+            <button class="ghost small" type="button" data-ficha-att-form data-client-id="${id}">Vino a otra clase…</button>
+          </div>
+        </div>`;
   }
 
   function renderCoachMessageForm(client) {
@@ -15063,11 +15142,50 @@
       const clientId = fichaSheetButton.getAttribute('data-client-id');
       clientUi.sheet = clientUi.sheet?.clientId === clientId && clientUi.sheet.type === type ? null : { type, clientId };
       renderClients();
-      document.querySelector('[data-ficha-sheet-form]')?.scrollIntoView?.({ block: 'nearest' });
+      document.querySelector('[data-ficha-sheet-form], [data-ficha-calendar]')?.scrollIntoView?.({ block: 'nearest' });
       return;
     }
     if (target.closest('[data-ficha-sheet-close]')) {
       closeClientSheet();
+      return;
+    }
+    // v0.9.65 · Calendario de asistencia: toque en un día, cambio de mes y "Vino a otra clase…".
+    const fichaCalDay = target.closest('[data-ficha-cal-day]');
+    if (fichaCalDay && attendanceCalendarApi) {
+      const clientId = fichaCalDay.getAttribute('data-client-id');
+      const date = fichaCalDay.getAttribute('data-ficha-cal-day');
+      const client = getClientById(clientId);
+      const today = getTodayLocalDate();
+      if (!client || !attendanceApi.isDate(date) || date > today) {
+        return;
+      }
+      const withSets = getClientClassDates(client, today).sessions.some((session) => session.date === date);
+      const next = attendanceCalendarApi.nextStatus(attendanceCalendarApi.dayStatus(attendanceApi.entryFor(client, date), withSets), withSets);
+      if (next === null) {
+        fichaToast(`${formatFichaDate(date)}: tiene series anotadas, ya cuenta como Vino.`);
+        return;
+      }
+      markClientAttendance(clientId, date, next, {
+        time: getClientSlotOn(clientId, date)?.time || '',
+        reason: next === 'no_show' ? 'No vino (ficha)' : ''
+      });
+      renderClients();
+      document.querySelector(`[data-ficha-cal-day="${date}"]`)?.focus?.({ preventScroll: true });
+      return;
+    }
+    const fichaCalMonth = target.closest('[data-ficha-cal-month]');
+    if (fichaCalMonth && attendanceCalendarApi && clientUi.sheet) {
+      const month = fichaCalMonth.getAttribute('data-ficha-cal-month');
+      if (attendanceCalendarApi.isMonth(month)) {
+        clientUi.sheet = { ...clientUi.sheet, month: attendanceCalendarApi.clampMonth(month, getTodayLocalDate()) };
+        renderClients();
+      }
+      return;
+    }
+    if (target.closest('[data-ficha-att-form]') && clientUi.sheet) {
+      clientUi.sheet = { type: 'attendance', clientId: clientUi.sheet.clientId, form: true, status: 'other' };
+      renderClients();
+      document.querySelector('[data-ficha-sheet-form]')?.scrollIntoView?.({ block: 'nearest' });
       return;
     }
     const fichaAttClear = target.closest('[data-ficha-att-clear]');

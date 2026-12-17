@@ -11,7 +11,9 @@
     'movements', 'accounts', 'phone', 'phone_number', 'email', 'injuries', 'observations',
     'emergency_contact', 'emergency_phone', 'birth_date', 'avoid_exercises', 'intake_comment',
     // v0.9.51: período de pago del alumno. v0.9.56: clases ya usadas antes de anotar.
-    'paidAt', 'classesPerPayment', 'classesUsedBefore'
+    'paidAt', 'classesPerPayment', 'classesUsedBefore',
+    // v0.9.65: Pendiente automático que puede volver a Pagado.
+    'paymentAutoPending'
   ];
 
   // Tipos de serie que acepta la base (student_sets). La app también acepta 'T', pero

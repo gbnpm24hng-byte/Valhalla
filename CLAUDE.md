@@ -99,6 +99,17 @@ Guarda primero en localStorage y sincroniza con Supabase (coach_state + tablas d
   sessions_total / sessions_used ya NO se usan ni se escriben (se conservan; resetClientSessionMonth no se llama).
   payment-period-core: classesUsedBefore ("Clases ya usadas antes de anotar") se suma a las fechas contadas;
   "Marcar pagado" (startPeriod) lo vuelve a 0; headline() da la línea de la ficha (sin rojo).
+- attendance-calendar-core.js — v0.9.65: "Marcar asistencia" de la ficha = calendario del mes (◀ mes anterior,
+  ▶ nunca a un mes futuro; días futuros deshabilitados). Toque: vacío → ✓ Vino → ✗ No vino → vacío, con
+  markClientAttendance (las mismas marcas de training_attendance; "No vino" con noDiscount). Día con series =
+  Vino con punto, no se cambia (avisa). Borde = días de su horario (getClientAgendaWeekdays); "$" = paidAt.
+  Arriba payLine con el mismo getClientPaymentPeriod: "Pago: 7 de 12 clases · desde 2 dic · vence 30 dic".
+  El formulario de antes (fecha + clase) queda detrás de "Vino a otra clase…" (sheet.form, parte en 'other').
+  Lo prueba pw-calendario-asistencia; pw-semana-2 abre el formulario por ese botón.
+  Pendiente automático (payment-period-core): al pasar a Pendiente POR LAS CLASES queda
+  client.paymentAutoPending = { paidAt, date } (sube en coach_state, nunca se publica). applyPaymentPeriods lo
+  devuelve a Pagado (mismo paidAt) si el conteo vuelve a quedar dentro (se quitó una marca en el calendario o en Hoy).
+  Un cambio a mano lo borra: startPeriod, closePeriod y Editar si cambia estado o inicio (keepsAutoPending).
 - student-messages-core.js — v0.9.56: mensajes de la vista del alumno (máximo 2 en Hoy: coach, récord del último día,
   semana completa = días entrenados ≥ días con ejercicios del programa, racha 2/4/8; en Ejercicio: subió kg / reps /
   mismo peso) y saludo con el primer nombre. client.coachMessage (≤140) sube en coach_state y se publica en

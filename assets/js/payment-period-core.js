@@ -220,6 +220,7 @@
   function startPeriod(client, today, before = 0) {
     const next = { ...client, paidAt: today };
     delete next.classesUsedBefore;
+    delete next.paymentAutoPending;
     const value = Number(before);
     if (Number.isInteger(value) && value > 0 && value <= MAX_CLASSES) {
       next.classesUsedBefore = value;
@@ -230,7 +231,47 @@
   function closePeriod(client) {
     const next = { ...client };
     delete next.paidAt;
+    delete next.paymentAutoPending;
     return next;
+  }
+
+  // ---- v0.9.65 · Pago que volvió a Pendiente solo, por las clases ----
+  // Al pasar a Pendiente porque se usaron las clases, queda paymentAutoPending = { paidAt, date }.
+  // Si después se quita una marca (o una sesión) y el conteo vuelve a quedar dentro del período,
+  // vuelve a Pagado con el mismo paidAt. Cualquier cambio a mano del estado o del inicio del pago
+  // borra la marca (startPeriod, closePeriod y keepsAutoPending al guardar Editar). Nunca se publica.
+
+  // Pagado → Pendiente por la revisión automática (info = evaluate del alumno, kind 'due').
+  function toAutoPending(client, info, today) {
+    const next = { ...client, payment_status: 'pending', status: 'pending' };
+    delete next.paymentAutoPending;
+    if (info && info.reason === 'classes' && isDate(client?.paidAt)) {
+      next.paymentAutoPending = { paidAt: client.paidAt, date: String(today || '') };
+    }
+    return next;
+  }
+
+  // ¿Este Pendiente lo puso la revisión automática con el inicio del pago que tiene ahora?
+  function isAutoPending(client) {
+    const mark = client ? client.paymentAutoPending : null;
+    return Boolean(client && client.payment_status === 'pending' && mark && typeof mark === 'object'
+      && isDate(client.paidAt) && mark.paidAt === client.paidAt);
+  }
+
+  // Vuelve a Pagado (mismo paidAt) si el conteo como Pagado ya no terminó; si no, null.
+  //   paidInfo = evaluate({ ...client, payment_status: 'paid' })
+  function restoreAutoPending(client, paidInfo) {
+    if (!isAutoPending(client) || !paidInfo || paidInfo.kind !== 'active') {
+      return null;
+    }
+    const next = { ...client, payment_status: 'paid', status: 'paid' };
+    delete next.paymentAutoPending;
+    return next;
+  }
+
+  // Guardar Editar: la marca sigue solo si no cambió ni el estado ni el inicio del pago.
+  function keepsAutoPending({ prevStatus, nextStatus, prevPaidAt, nextPaidAt }) {
+    return prevStatus === nextStatus && String(prevPaidAt || '') === String(nextPaidAt || '');
   }
 
   // Campo "Inicio del pago" de Editar: '' vacío, la fecha, o undefined si es inválida o futura.
@@ -279,6 +320,10 @@
     shortDate,
     startPeriod,
     closePeriod,
+    toAutoPending,
+    isAutoPending,
+    restoreAutoPending,
+    keepsAutoPending,
     parseStartDate,
     startDateFromForm
   };
