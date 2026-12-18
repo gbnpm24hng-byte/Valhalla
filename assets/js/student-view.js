@@ -287,6 +287,12 @@
     return window.VALHALLA.publishCore?.studentNote ? window.VALHALLA.publishCore.studentNote(value) : String(value || '');
   }
 
+  // v0.9.68: "Nota del coach: …" del ejercicio (coachNote publicado; se revisa igual que las notas).
+  function coachNoteHtml(exercise, tag = 'p') {
+    const text = typeof exercise?.coachNote === 'string' ? noteForStudent(exercise.coachNote).slice(0, 300) : '';
+    return text ? `<${tag} class="sv-coach-note" data-sv-coach-note><strong>Nota del coach:</strong> ${escapeHtml(text)}</${tag}>` : '';
+  }
+
   // Enlace de video para el alumno: se revisa también aquí, porque viene de lo publicado.
   function videoFor(exercise) {
     return window.VALHALLA.publishCore?.safeVideoUrl ? window.VALHALLA.publishCore.safeVideoUrl(exercise?.videoUrl) : '';
@@ -482,6 +488,7 @@
         ${summary ? `<div class="sv-meta">${escapeHtml(summary)}</div>` : ''}
         ${rows ? `<ul class="sv-sets">${rows}</ul>` : ''}
         ${note ? `<div class="sv-note">${escapeHtml(note)}</div>` : ''}
+        ${coachNoteHtml(exercise, 'div')}
       </li>`;
   }
 
@@ -1374,6 +1381,7 @@
         ${renderExerciseMuscles(exercise)}
         ${video ? `<a class="sv-video-btn" data-sv-video href="${escapeHtml(video)}" target="_blank" rel="noopener noreferrer">▶ Ver cómo se hace</a>` : ''}
         <p class="sv-meta sv-ex-scheme">${escapeHtml(exerciseScheme(exercise))}${hasValue(exercise.targetWeight) && !timed ? ` · objetivo ${escapeHtml(formatNumber(Number(exercise.targetWeight)))} kg` : ''}${ctx.canLog && plannedFeel(exercise) ? ` · <span data-sv-planned-feel>objetivo: ${escapeHtml(plannedFeel(exercise))}</span>` : ''}</p>
+        ${coachNoteHtml(exercise)}
         ${note ? `<p class="sv-note">${escapeHtml(note)}</p>` : ''}
         ${refBox}
         ${body}

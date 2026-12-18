@@ -65,6 +65,7 @@
   const attendanceCalendarApi = window.VALHALLA.attendanceCalendarCore || null;
   // v0.9.66 · Alumno "En pausa" con fecha de vuelta (pause-core.js).
   const pauseApi = window.VALHALLA.pauseCore || null;
+  const coachNoteApi = window.VALHALLA.coachNoteCore || null; // v0.9.68: "Nota del coach" por ejercicio
   // v0.9.61 · "Mi semana" en Hoy y "Mi horario de trabajo" en Ajustes (week-grid-core.js / week-grid.js).
   const weekApi = window.VALHALLA.weekGridCore;
   const weekImage = window.VALHALLA.weekGrid;
@@ -1903,6 +1904,41 @@
     return confirmed ? confirmed.exercise.comment || null : groupSessionUi.drafts[`${clientId}::${planExercise.id}`]?.comment || null;
   }
 
+  // v0.9.68 · "Nota del coach": la nota de este alumno en este ejercicio (o null).
+  function getGroupCoachNote(clientId, planExerciseId) {
+    return coachNoteApi ? coachNoteApi.find(state.trainingsV08?.coachNotes, clientId, planExerciseId) : null;
+  }
+
+  function setCoachNotes(notes) {
+    ensureTrainingsV08State();
+    if (notes.length) {
+      state.trainingsV08.coachNotes = notes;
+    } else {
+      delete state.trainingsV08.coachNotes;
+    }
+    saveSessionState();
+  }
+
+  // "· falta publicar" mientras lo publicado no tenga la nota (la franja de la ficha también lo avisa).
+  function getCoachNotePublishHint(clientId) {
+    const publishApi = window.VALHALLA.publish;
+    const assignment = getActiveTrainingAssignment(clientId);
+    if (!publishApi?.statusOf || !assignment) {
+      return '';
+    }
+    const status = publishApi.statusOf(clientId, assignment);
+    return status === 'published' ? ' · ya la ve en su app' : status === 'unknown' ? ' · publica para que le llegue' : ' · falta publicar para que le llegue';
+  }
+
+  function renderGroupCoachNoteLine(clientId, note, attrs) {
+    return `
+        <div class="group-coach-note" data-group-coach-note="${escapeHtml(clientId)}">
+          <span>📌 <strong>Nota del coach:</strong> ${escapeHtml(note.text)}</span>
+          <span class="meta" data-group-coach-note-hint>Queda en su app hasta que la quites${escapeHtml(getCoachNotePublishHint(clientId))}</span>
+          <button class="ghost small" type="button" data-group-note-remove ${attrs}>Quitar</button>
+        </div>`;
+  }
+
   // { button, block }: sin comentario ni editor abierto, solo el botón "+ Comentario".
   function renderGroupComment(clientId, planExercise, confirmed, attrs) {
     const comment = getGroupComment(clientId, planExercise, confirmed);
@@ -1915,10 +1951,10 @@
           <div class="group-comment-editor" data-group-comment-editor>
             <label>Comentario<textarea rows="2" maxlength="${GROUP_COMMENT_MAX}" data-group-comment-field="text" ${attrs} placeholder="Ej.: bajó la técnica en la 3ª">${escapeHtml(editor.text)}</textarea></label>
             <div class="group-comment-options">
-              <label class="group-comment-visible"><input type="checkbox" data-group-comment-field="visible" ${editor.visible ? 'checked' : ''}> Visible para el alumno</label>
+              <label class="group-comment-visible"><input type="checkbox" data-group-comment-field="visible" ${editor.visible ? 'checked' : ''}> Visible para el alumno (Nota del coach)</label>
               <span class="meta" data-group-comment-count>${editor.text.length}/${GROUP_COMMENT_MAX}</span>
             </div>
-            <p class="meta">Privado salvo que marques la casilla. Lo que empiece con "Interno:" nunca se publica.</p>
+            <p class="meta">Visible = la ve en su pantalla del ejercicio hasta que la borres (al publicar); desmarca la casilla para que quede privado. Lo que empiece con "Interno:" nunca se publica.${planExercise.overrideScope === 'today' ? ' Este ejercicio es un cambio solo hoy: la nota no le llega.' : ''}</p>
             <div class="group-comment-actions">
               <button class="primary small" type="button" data-group-comment-save ${attrs}>Guardar comentario</button>
               <button class="secondary small" type="button" data-group-comment-cancel>Cancelar</button>
@@ -1927,15 +1963,25 @@
           </div>`
       };
     }
+    // v0.9.68: la Nota del coach que ya tiene (de este u otro día), si no es este mismo comentario.
+    const note = getGroupCoachNote(clientId, planExercise.id);
+    const isNote = Boolean(note && comment?.visibleToStudent && coachNoteApi.clean(comment.text) === note.text);
+    const noteLine = note && !isNote ? renderGroupCoachNoteLine(clientId, note, attrs) : '';
     if (!comment) {
-      return { button: `<button class="ghost small group-comment-btn" type="button" data-group-comment-open ${attrs}>+ Comentario</button>`, block: '' };
+      return { button: `<button class="ghost small group-comment-btn" type="button" data-group-comment-open ${attrs}>+ Comentario</button>`, block: noteLine };
     }
+    // Ejercicio cambiado "Solo hoy": no está en el programa publicado, la nota no le llega.
+    const onlyToday = planExercise.overrideScope === 'today';
+    const stateText = isNote
+      ? `Nota del coach: queda en su app hasta que la borres${getCoachNotePublishHint(clientId)}`
+      : comment.visibleToStudent && onlyToday ? 'Nota del coach: esta nota no le llega (cambio solo hoy)'
+        : comment.visibleToStudent ? 'Visible para el alumno' : 'Privado';
     return {
       button: '',
-      block: `
+      block: `${noteLine}
         <div class="group-comment" data-group-comment>
           <span>💬 ${escapeHtml(comment.text)}</span>
-          <span class="meta">${comment.visibleToStudent ? 'Visible para el alumno' : 'Privado'}${confirmed ? '' : ' · se guarda al confirmar'}</span>
+          <span class="meta" data-group-comment-state>${escapeHtml(stateText)}${confirmed ? '' : ' · se guarda al confirmar'}</span>
           <button class="ghost small" type="button" data-group-comment-open ${attrs}>Editar</button>
         </div>`
     };
@@ -1949,6 +1995,19 @@
     const text = String(value?.text ?? '').trim().slice(0, GROUP_COMMENT_MAX);
     const comment = text ? { text, visibleToStudent: Boolean(value.visible), updatedAt: new Date().toISOString() } : null;
     const confirmed = findConfirmedGroupExercise(clientId, planExerciseId);
+    // v0.9.68: "Visible para el alumno" = "Nota del coach" del ejercicio (queda hasta que se borre).
+    // Un ejercicio "Solo hoy" no se publica: su comentario no crea nota (quedaría guardada sin llegar nunca).
+    if (coachNoteApi && row.planExercise.overrideScope !== 'today') {
+      const previous = getGroupComment(clientId, row.planExercise, confirmed);
+      const notes = coachNoteApi.afterComment(state.trainingsV08.coachNotes, {
+        clientId,
+        exerciseId: planExerciseId,
+        previousText: previous?.visibleToStudent ? previous.text : '',
+        text,
+        visible: Boolean(comment?.visibleToStudent)
+      });
+      setCoachNotes(notes);
+    }
     if (confirmed) {
       if (comment) {
         confirmed.exercise.comment = comment;
@@ -1979,7 +2038,7 @@
       const planExerciseId = open.getAttribute('data-plan-exercise-id');
       const row = findGroupPlanExercise(clientId, planExerciseId);
       const current = row ? getGroupComment(clientId, row.planExercise) : null;
-      groupSessionUi.commentEditor = { clientId, planExerciseId, text: current?.text || '', visible: Boolean(current?.visibleToStudent) };
+      groupSessionUi.commentEditor = { clientId, planExerciseId, text: current?.text || '', visible: current ? Boolean(current.visibleToStudent) : true };
       renderTrainingGroupMode();
       els.groupSessionRows?.querySelector('[data-group-comment-editor] textarea')?.focus();
       return true;
@@ -1992,6 +2051,13 @@
     const save = button('[data-group-comment-save]');
     if (save && groupSessionUi.commentEditor) {
       saveGroupComment(save.getAttribute('data-client-id'), save.getAttribute('data-plan-exercise-id'), groupSessionUi.commentEditor);
+      return true;
+    }
+    // v0.9.68: "Quitar" la Nota del coach (puesta otro día): solo la nota; los comentarios quedan.
+    const noteRemove = button('[data-group-note-remove]');
+    if (noteRemove && coachNoteApi) {
+      setCoachNotes(coachNoteApi.withNote(state.trainingsV08.coachNotes, { clientId: noteRemove.getAttribute('data-client-id'), exerciseId: noteRemove.getAttribute('data-plan-exercise-id'), text: '' }));
+      renderTrainingGroupMode();
       return true;
     }
     const remove = button('[data-group-comment-delete]');

@@ -432,14 +432,33 @@
     return typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, MAX_COACH_MESSAGE) : '';
   }
 
+  // v0.9.68: "Nota del coach" de cada ejercicio (coach-note-core.js): { exerciseId: texto }. Va en el
+  // ejercicio como coachNote, sin frases "Interno: …" y solo si queda texto: sin notas, igual que antes.
+  function addCoachNotes(program, notes) {
+    if (!notes || typeof notes !== 'object' || Array.isArray(notes)) {
+      return;
+    }
+    list(program.days).forEach((day) => list(day.exercises).forEach((exercise) => {
+      if (!exercise.id || exercise.circuit || !Object.prototype.hasOwnProperty.call(notes, exercise.id)) {
+        return;
+      }
+      const note = studentNote(notes[exercise.id]).slice(0, MAX_COMMENT);
+      if (note) {
+        exercise.coachNote = note;
+      }
+    }));
+  }
+
   // Todo lo que se publica para un cliente: su programa activo y su historial.
   // extras.coachMessage (opcional): el mensaje del coach de la ficha.
+  // extras.coachNotes (opcional, v0.9.68): { exerciseId: texto } de ese alumno.
   function buildPublication(assignment, sessions, library, extras = {}) {
     const program = buildPublishedProgram(assignment, library);
     const coachMessage = publishableCoachMessage(extras?.coachMessage);
     if (coachMessage) {
       program.coachMessage = coachMessage;
     }
+    addCoachNotes(program, extras?.coachNotes);
     let omittedSets = 0;
     const progress = list(sessions)
       .map(buildPublishedSession)

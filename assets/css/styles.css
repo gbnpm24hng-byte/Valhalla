@@ -5601,3 +5601,11 @@ body.sv-preview-open { overflow: hidden; }
 .client-ficha .client-account .client-selflog { margin: 2px 0; }
 .client-ficha .client-account .client-account-buttons button { min-height: 40px; }
 .client-ficha .client-account .client-account-danger { min-height: 32px; font-size: 0.85rem; }
+
+/* v0.9.68: "Nota del coach" de un ejercicio (Modo Grupo y app del alumno) */
+.sv-coach-note { margin: 8px 0 0; padding: 10px 12px; border: 1px solid var(--sv-accent); border-left-width: 4px; border-radius: 12px; background: rgba(255, 204, 26, 0.08); color: var(--sv-text); font-size: 0.95rem; line-height: 1.35; overflow-wrap: anywhere; }
+.sv-coach-note strong { color: var(--sv-accent); }
+.group-coach-note { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 6px 10px; border-left: 3px solid var(--sv-accent); border-radius: 8px; background: rgba(255, 204, 26, 0.08); overflow-wrap: anywhere; }
+.group-coach-note > span:first-child { flex: 1 1 100%; }
+.group-coach-note strong { color: var(--sv-accent); }
+.group-coach-note .meta { flex: 1 1 auto; font-size: 0.78rem; }

@@ -127,6 +127,15 @@ Guarda primero en localStorage y sincroniza con Supabase (coach_state + tablas d
   "✎ Mensaje del coach" plegado (clientUi.coachMsgOpenId; guardar lo pliega) y Publicar con
   publish.renderStatus(..., { hideWhenPublished: true }) + publish.renderPublishedLine bajo el nombre.
   Lo prueba pw-ficha-estado (capturas ficha-activo-390 / ficha-inactivo-390).
+- coach-note-core.js — v0.9.68 "Nota del coach" de un ejercicio para UN alumno: trainingsV08.coachNotes
+  [{ clientId, exerciseId, text, updatedAt }] (sube con trainingsV08; keepUnknown la conserva). Nace del Comentario de
+  Modo Grupo con "Visible para el alumno (Nota del coach)" (afterComment; privado o borrado la quita solo si era ese
+  texto) y queda hasta "Quitar" (línea 📌 en la tarjeta, otros días). Se publica en student_programs:
+  day.exercises[].coachNote (publish-core addCoachNotes, sin frases "Interno:"); cambia la huella → franja Publicar.
+  El alumno la ve en la pantalla del ejercicio y en la lista del programa (student-view coachNoteHtml).
+  El comentario de la sesión sigue igual (student_progress solo si visible). La casilla viene MARCADA en un comentario
+  nuevo. Ejercicio "Solo hoy": no crea nota (no se publica) y la tarjeta dice "esta nota no le llega (cambio solo hoy)".
+  Lo prueba pw-nota-coach.
 - student-messages-core.js — v0.9.56: mensajes de la vista del alumno (máximo 2 en Hoy: coach, récord del último día,
   semana completa = días entrenados ≥ días con ejercicios del programa, racha 2/4/8; en Ejercicio: subió kg / reps /
   mismo peso) y saludo con el primer nombre. client.coachMessage (≤140) sube en coach_state y se publica en

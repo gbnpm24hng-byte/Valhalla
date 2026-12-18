@@ -81,7 +81,9 @@
     const effective = overridesCore ? overridesCore.applyToAssignment(assignment, v08.clientOverrides) : assignment;
     // v0.9.56: con el "Mensaje del coach" de la ficha (solo si hay texto).
     const clientRecord = (state?.clients || []).find((item) => item && item.id === clientId);
-    const publication = publishCore.buildPublication(effective, sessions, state?.exerciseLibrary, { coachMessage: clientRecord?.coachMessage });
+    // v0.9.68: con las "Nota del coach" de sus ejercicios (Modo Grupo).
+    const coachNotes = window.VALHALLA.coachNoteCore ? window.VALHALLA.coachNoteCore.mapFor(v08.coachNotes, clientId) : undefined;
+    const publication = publishCore.buildPublication(effective, sessions, state?.exerciseLibrary, { coachMessage: clientRecord?.coachMessage, coachNotes });
     return { assignment, ...publication, contentHash: syncCore.fingerprint({ program: publication.program, progress: publication.progress }) };
   }
 
