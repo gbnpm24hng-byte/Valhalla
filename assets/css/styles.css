@@ -5609,3 +5609,24 @@ body.sv-preview-open { overflow: hidden; }
 .group-coach-note > span:first-child { flex: 1 1 100%; }
 .group-coach-note strong { color: var(--sv-accent); }
 .group-coach-note .meta { flex: 1 1 auto; font-size: 0.78rem; }
+
+/* v0.9.69 · Propuestas del alumno en la ficha (serie extra / cambio de ejercicio) */
+.client-proposals {
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--sv-accent);
+  display: grid;
+  gap: 8px;
+}
+.client-proposals h3 { margin: 0; font-size: 1.05rem; }
+.client-proposals > .meta { margin: 0; font-size: 0.8rem; }
+.client-proposals ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 10px; }
+.client-proposal { display: grid; gap: 4px; padding-top: 8px; border-top: 1px solid var(--line, rgba(255, 255, 255, 0.08)); }
+.client-proposal:first-child { border-top: 0; padding-top: 0; }
+.client-proposal-text { margin: 0; overflow-wrap: anywhere; }
+.client-proposal .meta { margin: 0; font-size: 0.78rem; }
+.client-proposal-actions { display: flex; gap: 8px; }
+.client-proposal-actions button { flex: 1 1 0; min-height: 44px; }
+.client-proposal-actions button:disabled { opacity: 0.45; }
+.client-proposals-note { margin: 0; font-size: 0.85rem; font-weight: 700; color: var(--ok, #2fbf71); }

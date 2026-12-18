@@ -14,6 +14,10 @@
   //   * No toca asistencia, saldo de sesiones, programas ni cargas.
   //   * v0.9.45: las filas de un circuito (exercise_id = id del circuito del día) no son series: S1 y
   //     S2 se juntan en session.circuits (circuits-core.js). Lo que guardó el entrenador gana.
+  //   * v0.9.69 · Propuestas del alumno (proposals-core.js): una serie S número sets+1 o sets+2 entra
+  //     como hecha con extra: true; una fila con swap_for (ejercicio de la galería en vez de uno del día,
+  //     misma zona) entra como ejercicio de la sesión con swapFor y replacedExerciseName. Un swap_for que
+  //     no cumple (otra zona, fuera de la galería, número de serie) se ignora.
   window.VALHALLA = window.VALHALLA || {};
 
   const STUDENT = 'student';
@@ -87,7 +91,54 @@
     return String(row?.day_id || '') === FREE_DAY_ID;
   }
 
+  function proposalsApi() {
+    return (typeof window !== 'undefined' && window.VALHALLA && window.VALHALLA.proposalsCore) || null;
+  }
+
+  function isSwapRow(row) {
+    return Boolean(row && row.swap_for);
+  }
+
+  // Ejercicio del día (o cambiado solo para este alumno) con ese id.
+  function findDayExercise(state, row, day, exerciseId) {
+    return (day?.exercises || []).find((item) => item.id === exerciseId)
+      || (state.trainingsV08?.clientOverrides || []).find((item) => item.clientId === row.client_id && item.exercise?.id === exerciseId)?.exercise
+      || null;
+  }
+
+  // v0.9.69: { ok, plan } de una fila con swap_for (el ejercicio nuevo lleva las series y reps del reemplazado).
+  function swapPlan(state, row) {
+    const api = proposalsApi();
+    const assignment = (state.trainingsV08?.assignments || []).find((item) => item.id === row.assignment_id) || null;
+    const day = (assignment?.days || []).find((item) => item.id === row.day_id) || null;
+    const replaced = findDayExercise(state, row, day, String(row.swap_for));
+    const libraryItem = (state.exerciseLibrary || []).find((entry) => entry && entry.id === row.exercise_id) || null;
+    const check = api ? api.checkSwapRow({ row, replaced, libraryItem, library: state.exerciseLibrary }) : { ok: false };
+    if (!check.ok) return { ok: false, plan: null };
+    return {
+      ok: true,
+      plan: {
+        assignment,
+        day,
+        exercise: {
+          id: row.exercise_id,
+          libraryExerciseId: row.exercise_id,
+          exerciseName: libraryItem.name || 'Ejercicio',
+          sets: replaced.sets,
+          repMin: replaced.repMin ?? replaced.repRangeMin ?? null,
+          repMax: replaced.repMax ?? replaced.repRangeMax ?? null,
+          restSeconds: replaced.restSeconds,
+          swapFor: String(row.swap_for),
+          replacedExerciseName: replaced.exerciseName || ''
+        }
+      }
+    };
+  }
+
   function findPlan(state, row) {
+    if (isSwapRow(row)) {
+      return swapPlan(state, row).plan || { assignment: null, day: null, exercise: null };
+    }
     const assignment = (state.trainingsV08?.assignments || []).find((item) => item.id === row.assignment_id) || null;
     if (isFreeRow(row)) {
       const item = (state.exerciseLibrary || []).find((entry) => entry && entry.id === row.exercise_id) || null;
@@ -131,7 +182,7 @@
   // rows: filas de student_sets. Devuelve el resumen; cambia `state` en el lugar.
   // skipRow (B3.4): filas que no se tocan porque el entrenador tiene esa serie pendiente de subir.
   function mergeStudentSets(state, rows, { coachId, createId, now = new Date(), skipRow = null }) {
-    const summary = { added: 0, updated: 0, keptCoach: 0, unchanged: 0, sessionsCreated: 0, ignored: 0, splits: [] };
+    const summary = { added: 0, updated: 0, keptCoach: 0, unchanged: 0, sessionsCreated: 0, ignored: 0, proposalSets: 0, splits: [] };
     if (!state.trainingsV08 || typeof state.trainingsV08 !== 'object') {
       state.trainingsV08 = { plans: [], sessions: [], programs: [], assignments: [] };
     }
@@ -143,7 +194,8 @@
     const usable = (rows || []).filter((row) => {
       const ok = row && row.auth_user_id && row.auth_user_id !== coachId && clientIds.has(row.client_id)
         && (row.set_type === 'A' || row.set_type === 'S') && Number(row.set_number) >= 1
-        && /^\d{4}-\d{2}-\d{2}$/.test(String(row.session_date || '')) && row.day_id && row.exercise_id;
+        && /^\d{4}-\d{2}-\d{2}$/.test(String(row.session_date || '')) && row.day_id && row.exercise_id
+        && (!isSwapRow(row) || swapPlan(state, row).ok);
       if (!ok) summary.ignored += 1;
       return ok;
     });
@@ -245,7 +297,9 @@
       const session = sessionFor(row, plan);
       if (!Array.isArray(session.exercises)) session.exercises = [];
 
-      let exercise = session.exercises.find((item) => item.programExerciseId === row.exercise_id) || null;
+      // v0.9.69: el ejercicio de un cambio es otro que el del programa aunque sea el mismo de la galería.
+      const swapFor = isSwapRow(row) ? String(row.swap_for) : '';
+      let exercise = session.exercises.find((item) => item.programExerciseId === row.exercise_id && String(item.swapFor || '') === swapFor) || null;
       if (!exercise) {
         const planned = Number(plan.exercise?.sets ?? plan.exercise?.plannedSets);
         exercise = {
@@ -262,6 +316,7 @@
           coachNotes: '',
           ...(timed ? { measure: 'time', ...(plan.exercise.durationSeconds ? { plannedSeconds: plan.exercise.durationSeconds } : {}) } : {}),
           ...(plan.exercise?.blockId ? { blockId: plan.exercise.blockId } : {}),
+          ...(swapFor ? { swapFor, replacedExerciseName: plan.exercise.replacedExerciseName } : {}),
           sets: []
         };
         session.exercises.push(exercise);
@@ -272,6 +327,8 @@
         exercise.plannedSets = Math.max(Number(exercise.plannedSets) || 0, Number(row.set_number) || 0);
       }
       const sets = exercise.sets;
+      // v0.9.69: serie extra (sets+1 o sets+2 del programa) = propuesta del alumno.
+      const extra = !swapFor && !plan.exercise?.free && Boolean(proposalsApi()?.isExtraSet(plan.exercise || exercise, row.set_type, row.set_number));
 
       // Ya traída antes: solo se actualiza si sigue siendo del alumno y cambió.
       const known = sets.find((entry) => entry.studentSetId === id);
@@ -301,6 +358,8 @@
         target.setType = row.set_type;
         target.loggedBy = STUDENT;
         target.studentSetId = id;
+        if (extra) target.extra = true;
+        if (extra || swapFor) summary.proposalSets += 1;
         summary.added += 1;
         continue;
       }
@@ -317,10 +376,12 @@
         coachValidated: false,
         personalRecord: false,
         loggedBy: STUDENT,
-        studentSetId: id
+        studentSetId: id,
+        ...(extra ? { extra: true } : {})
       };
       applyRow(entry, row, timed);
       sets.push(entry);
+      if (extra || swapFor) summary.proposalSets += 1;
       summary.added += 1;
     }
     summary.splits = findDaySplits(state, usable);

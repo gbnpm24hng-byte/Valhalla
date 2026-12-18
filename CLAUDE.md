@@ -136,6 +136,22 @@ Guarda primero en localStorage y sincroniza con Supabase (coach_state + tablas d
   El comentario de la sesión sigue igual (student_progress solo si visible). La casilla viene MARCADA en un comentario
   nuevo. Ejercicio "Solo hoy": no crea nota (no se publica) y la tarjeta dice "esta nota no le llega (cambio solo hoy)".
   Lo prueba pw-nota-coach.
+- proposals-core.js — v0.9.69 Propuestas del alumno (B6, pasos 1-3: solo lado del entrenador; la app del alumno aún no
+  propone). "Traer registros" (student-import-core) junta como hechas: serie S número sets+1 o sets+2 = set.extra true;
+  fila con swap_for (ejercicio de la galería en vez de uno del día) = ejercicio de la sesión con swapFor y
+  replacedExerciseName (programExerciseId = libraryExerciseId = id de la galería: récords y "Última vez" van por él).
+  swap_for vale solo si es S, número 1 a sets+2 (máx. 10) y MISMA ZONA (sameZone: principal del nuevo = zona del
+  principal o de un secundario del reemplazado; pecho = una zona); si no, se ignora. app.js lee student_sets con
+  swap_for y, si la base no tiene la columna (sin b6), vuelve a leer sin ella. Doble progresión (getGroupSuggestion)
+  solo con las series del programa. Ficha: tarjeta "Propuestas (N)" (renderClientProposals): Aprobar = cambio
+  "De aquí en adelante" replace solo para el alumno (extra: el mismo ejercicio con más series; cambio: el nuevo con el
+  peso máximo que usó; override.fromProposal) → franja Publicar; Rechazar = solo el registro del día; "Ya no aplica"
+  (otro programa o ejercicio ya cambiado) = Descartar. Al aprobar, las otras pendientes del mismo ejercicio y día que
+  quedan sin aplicar se descartan solas (dismissed) y la tarjeta dice "✓ Aprobada: … Y 2 más descartadas"
+  (clientUi.proposalsNote, hasta cerrar la ficha). Decisiones en trainingsV08.studentProposals [{ key, clientId,
+  status approved|rejected|expired|dismissed, decidedAt, overrideId? }] (sube con trainingsV08, nunca se publica). Más de 10
+  pendientes por alumno: las más viejas "vencidas" (se guardan al traer registros). SQL listo SIN correr:
+  supabase/b6_propuestas.sql (+ _deshacer, b6_prueba_propuestas.sql 27 pruebas). Lo prueba pw-propuestas.
 - student-messages-core.js — v0.9.56: mensajes de la vista del alumno (máximo 2 en Hoy: coach, récord del último día,
   semana completa = días entrenados ≥ días con ejercicios del programa, racha 2/4/8; en Ejercicio: subió kg / reps /
   mismo peso) y saludo con el primer nombre. client.coachMessage (≤140) sube en coach_state y se publica en

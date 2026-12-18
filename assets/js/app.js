@@ -66,6 +66,7 @@
   // v0.9.66 · Alumno "En pausa" con fecha de vuelta (pause-core.js).
   const pauseApi = window.VALHALLA.pauseCore || null;
   const coachNoteApi = window.VALHALLA.coachNoteCore || null; // v0.9.68: "Nota del coach" por ejercicio
+  const proposalsApi = window.VALHALLA.proposalsCore || null; // v0.9.69: propuestas del alumno (serie extra / cambio)
   // v0.9.61 · "Mi semana" en Hoy y "Mi horario de trabajo" en Ajustes (week-grid-core.js / week-grid.js).
   const weekApi = window.VALHALLA.weekGridCore;
   const weekImage = window.VALHALLA.weekGrid;
@@ -2218,10 +2219,13 @@
   // v0.9.64: antes, la doble progresión: con el techo del rango (repMax) en TODAS las series
   // efectivas de hoy, Subir aunque el RIR sea 1-2 (set-check-core.js). planExercise y draft
   // (o las series) son opcionales: sin ellos, solo el RIR.
+  // v0.9.69: solo las series del programa (las extra que propuso el alumno no fuerzan ni frenan "Subir").
   function getGroupSuggestion(rir, planExercise = null, draft = null) {
-    const reps = planExercise && draft && !isTimedExercise(planExercise)
+    const planned = Number(planExercise?.sets);
+    const allReps = planExercise && draft && !isTimedExercise(planExercise)
       ? groupRoundApi.draftEntries(draft).map((entry) => entry.reps)
       : [];
+    const reps = Number.isInteger(planned) && planned >= 1 ? allReps.slice(0, planned) : allReps;
     if (setCheckApi) {
       return setCheckApi.suggest({
         rir,
@@ -5258,7 +5262,31 @@
     if (summary.added && summary.updated) parts.push(`${summary.updated} actualizada${summary.updated === 1 ? '' : 's'}`);
     if (summary.sessionsCreated) parts.push(`${summary.sessionsCreated} sesión${summary.sessionsCreated === 1 ? '' : 'es'} nueva${summary.sessionsCreated === 1 ? '' : 's'}`);
     if (summary.keptCoach) parts.push(`${summary.keptCoach} no se tocaron porque ya tenías datos`);
+    if (summary.proposalSets) parts.push(`${summary.proposalSets === 1 ? '1 es propuesta' : `${summary.proposalSets} son propuestas`} del alumno (míralas en su ficha)`);
     return withSplits(`${parts.join(' · ')}.`);
+  }
+
+  // v0.9.69 · columnas de student_sets que se leen (swap_for se agrega si la base la tiene).
+  const STUDENT_SETS_COLUMNS = 'id, owner_id, client_id, auth_user_id, assignment_id, session_date, day_id, exercise_id, set_type, set_number, weight, reps, rir, completed, created_at, updated_at';
+
+  function isMissingSwapColumn(error) {
+    return String(error?.code || '') === '42703' || String(error?.code || '') === 'PGRST204' || /swap_for/.test(String(error?.message || ''));
+  }
+
+  // Guarda como "vencidas" las propuestas que pasan del tope de pendientes. true si cambió algo.
+  function applyProposalExpiry() {
+    if (!proposalsApi) {
+      return false;
+    }
+    ensureTrainingsV08State();
+    const current = state.trainingsV08.studentProposals;
+    const all = (state.clients || []).flatMap((client) => proposalsApi.detect(state, client.id));
+    const next = proposalsApi.withExpired(current, all);
+    if (next.length === (Array.isArray(current) ? current.length : 0)) {
+      return false;
+    }
+    state.trainingsV08.studentProposals = next;
+    return true;
   }
 
   function renderStudentImportMessage() {
@@ -5406,11 +5434,20 @@
       if (links) {
         await flushCoachSets({ links });
       }
-      const result = await client.from('student_sets')
-        .select('id, owner_id, client_id, auth_user_id, assignment_id, session_date, day_id, exercise_id, set_type, set_number, weight, reps, rir, completed, created_at, updated_at')
+      // v0.9.69: swap_for (cambio de ejercicio propuesto por el alumno) existe solo con
+      // supabase/b6_propuestas.sql; sin esa columna se vuelve a pedir sin ella (como antes).
+      const readSets = (columns) => client.from('student_sets')
+        .select(columns)
         .eq('owner_id', coachId)
         .order('session_date', { ascending: true })
         .limit(5000);
+      let result = await readSets(studentImportUi.swapColumn === false ? STUDENT_SETS_COLUMNS : `${STUDENT_SETS_COLUMNS}, swap_for`);
+      if (result.error && studentImportUi.swapColumn !== false && isMissingSwapColumn(result.error)) {
+        studentImportUi.swapColumn = false;
+        result = await readSets(STUDENT_SETS_COLUMNS);
+      } else if (!result.error) {
+        studentImportUi.swapColumn = studentImportUi.swapColumn === false ? false : true;
+      }
       if (result.error) {
         if (manual) {
           studentImportUi.message = 'No se pudieron traer los registros de los alumnos. Intenta de nuevo más tarde.';
@@ -5430,6 +5467,8 @@
         createId: dataApi.createId,
         skipRow: pending.size ? (row) => pending.has(coachSetsApi.conflictKey(row)) : null
       });
+      // v0.9.69: más de 10 propuestas pendientes por alumno: las más viejas quedan "vencidas".
+      const proposalsChanged = applyProposalExpiry();
       const splits = describeDaySplits(summary.splits);
       if (manual || summary.added || summary.updated || splits.length) {
         studentImportUi.message = describeStudentImport(summary);
@@ -5441,7 +5480,7 @@
       // v0.9.59: lo del Entrenamiento libre no avisa en Hoy (no es una clase).
       const arrived = studentSetIds().filter((item) => !knownBefore.has(item.id) && !item.free);
       studentImportUi.lastNew = arrived.length ? { count: arrived.length, clientIds: [...new Set(arrived.map((item) => item.clientId))] } : null;
-      if (summary.added || summary.updated || summary.sessionsCreated) {
+      if (summary.added || summary.updated || summary.sessionsCreated || proposalsChanged) {
         persist();
       } else {
         renderStudentImportMessage();
@@ -11202,6 +11241,7 @@
           <button class="secondary small" type="button" data-client-student-view="${id}" ${canStudentView ? '' : 'disabled'}>Vista alumno</button>
           ${cardCoreApi && cardApi ? `<button class="secondary small" type="button" data-client-card-month="${id}" ${canProgress ? '' : 'disabled'}>Tarjeta del mes</button>` : ''}
         </div>
+        ${renderClientProposals(client)}
         <div class="client-coach-fold" data-coach-msg-fold="${id}">
           <button class="ghost small client-coach-toggle" type="button" data-coach-msg-toggle="${id}" aria-expanded="${msgOpen}">✎ Mensaje del coach</button>
           ${message && !msgOpen ? `<p class="client-coach-preview" data-coach-msg-preview>“${escapeHtml(message.length > 60 ? `${message.slice(0, 57).trimEnd()}…` : message)}”</p>` : ''}
@@ -11212,6 +11252,140 @@
         ${invitesApi ? invitesApi.renderSection(client, { name: getClientDisplayName(client), phone: normalizeChileanPhoneForWhatsApp(client.phone) }) : ''}
         ${folds_}
       </section>`;
+  }
+
+  // ---- v0.9.69 · Propuestas del alumno (serie extra / cambio de ejercicio) ----
+  // Vienen de "Traer registros" (proposals-core.js). "Aprobar" = cambio "De aquí en adelante" solo
+  // para este alumno (trainingsV08.clientOverrides, nunca el programa común); "Rechazar" = queda
+  // solo lo que hizo ese día. La decisión vive en trainingsV08.studentProposals.
+
+  // Ejercicio de hoy en su programa (con sus cambios "de aquí en adelante") al que apunta la propuesta,
+  // o null si ya no aplica (otro programa, día o ejercicio cambiado).
+  function getProposalTarget(clientId, proposal) {
+    const assignment = getActiveTrainingAssignment(clientId);
+    const programDay = (assignment?.days || []).find((day) => day.id === proposal.dayId) || null;
+    if (!overridesApi || !assignment || !programDay) {
+      return null;
+    }
+    const day = getEffectiveProgramDay(clientId, assignment, programDay, getTodayLocalDate());
+    const exercise = (day?.exercises || []).find((item) => item.id === proposal.exerciseId) || null;
+    if (!exercise || exercise.overrideScope === 'today') {
+      return null;
+    }
+    if (proposal.kind === 'swap') {
+      const libraryExercise = findRoutineExercise(proposal.newLibraryId)
+        || (state.exerciseLibrary || []).find((item) => item && item.id === proposal.newLibraryId) || null;
+      if (!libraryExercise || exercise.libraryExerciseId === proposal.newLibraryId) {
+        return null;
+      }
+      return { assignment, day, exercise, libraryExercise };
+    }
+    return Number(exercise.sets) >= proposalsApi.MAX_SETS ? null : { assignment, day, exercise, libraryExercise: null };
+  }
+
+  function formatProposalDate(value) {
+    const text = formatGroupShortDate(value);
+    return text.charAt(0).toUpperCase() + text.slice(1);
+  }
+
+  function renderClientProposals(client) {
+    if (!proposalsApi) {
+      return '';
+    }
+    const info = proposalsApi.view(state, client.id);
+    const note = clientUi.proposalsNote?.clientId === client.id ? clientUi.proposalsNote.text : '';
+    if (!info.pending.length && !info.expired && !note) {
+      return '';
+    }
+    const id = escapeHtml(client.id);
+    const items = info.pending.map((proposal) => {
+      const target = getProposalTarget(client.id, proposal);
+      const key = escapeHtml(proposal.key);
+      return `
+          <li class="client-proposal" data-proposal="${key}" data-proposal-kind="${escapeHtml(proposal.kind)}">
+            <p class="client-proposal-text"><strong>${escapeHtml(formatProposalDate(proposal.date))}</strong> · ${escapeHtml(proposalsApi.describe(proposal))}</p>
+            <p class="meta" data-proposal-effect>${target ? escapeHtml(proposalsApi.approveText(proposal)) : 'Ya no aplica a su programa de hoy: solo queda el registro de ese día.'}</p>
+            <div class="client-proposal-actions">
+              <button class="primary small" type="button" data-proposal-approve="${key}" data-client-id="${id}" ${target ? '' : 'disabled'}>Aprobar</button>
+              <button class="secondary small" type="button" data-proposal-reject="${key}" data-client-id="${id}">${target ? 'Rechazar' : 'Descartar'}</button>
+            </div>
+          </li>`;
+    }).join('');
+    return `
+        <section class="client-proposals" data-client-proposals="${id}" aria-label="Propuestas de ${escapeHtml(getClientFirstName(client))}">
+          <h3>Propuestas${info.pending.length ? ` (${info.pending.length})` : ''}</h3>
+          ${note ? `<p class="client-proposals-note" data-proposals-note>${escapeHtml(note)}</p>` : ''}
+          ${info.pending.length ? `<p class="meta">Lo hizo en su sesión y ya quedó registrado. Aprobar lo deja en su programa de aquí en adelante; Rechazar deja solo el registro de ese día.</p><ul>${items}</ul>` : ''}
+          ${info.expired ? `<p class="meta" data-proposals-expired>${info.expired === 1 ? '1 propuesta vencida' : `${info.expired} propuestas vencidas`} (más de ${proposalsApi.MAX_PENDING} pendientes): quedó solo el registro del día.</p>` : ''}
+        </section>`;
+  }
+
+  function setStudentProposals(list) {
+    ensureTrainingsV08State();
+    state.trainingsV08.studentProposals = list;
+    saveSessionState();
+  }
+
+  function approveStudentProposal(clientId, key) {
+    const proposal = proposalsApi?.detect(state, clientId).find((item) => item.key === key) || null;
+    const target = proposal ? getProposalTarget(clientId, proposal) : null;
+    if (!proposal || !target) {
+      fichaToast('Esta propuesta ya no aplica a su programa de hoy.', 'warn');
+      renderClients();
+      return;
+    }
+    const { assignment, day, exercise } = target;
+    const repMin = exercise.repMin ?? exercise.repRangeMin ?? null;
+    const repMax = exercise.repMax ?? exercise.repRangeMax ?? null;
+    const libraryExercise = target.libraryExercise
+      || { id: exercise.libraryExerciseId || '', name: exercise.exerciseName || 'Ejercicio', category: exercise.category || 'OTROS' };
+    const sets = proposal.kind === 'swap' ? Number(exercise.sets) || 1 : Math.min(proposalsApi.MAX_SETS, (Number(exercise.sets) || 0) + proposal.extraSets);
+    const override = overridesApi.createOverride({
+      createId: dataApi.createId,
+      client: { id: clientId },
+      assignment,
+      day,
+      kind: 'replace',
+      scope: 'forward',
+      date: getTodayLocalDate(),
+      libraryExercise,
+      values: { sets, repMin, repMax, targetWeight: proposal.kind === 'swap' ? proposal.weight : Number(exercise.targetWeight || 0) },
+      replaced: exercise
+    });
+    if (proposal.kind === 'extra') {
+      // El mismo ejercicio con todo lo suyo (notas, RIR, por lado…) y más series.
+      const copy = { ...exercise };
+      ['overrideId', 'overrideScope', 'overrideKind', 'blockId'].forEach((field) => delete copy[field]);
+      override.exercise = { ...copy, id: override.exercise.id, sets };
+      // La Nota del coach sigue con el ejercicio.
+      const note = coachNoteApi?.find(state.trainingsV08?.coachNotes, clientId, exercise.id);
+      if (note) {
+        setCoachNotes(coachNoteApi.withNote(state.trainingsV08.coachNotes, { clientId, exerciseId: override.exercise.id, text: note.text }));
+      }
+    }
+    override.fromProposal = proposal.key;
+    getClientOverrides({ create: true }).push(override);
+    let decisions = proposalsApi.decide(state.trainingsV08.studentProposals, { key, clientId, status: 'approved', overrideId: override.id });
+    state.trainingsV08.studentProposals = decisions;
+    // Las otras pendientes del mismo ejercicio que ya no aplican se descartan solas.
+    const stale = proposalsApi.view(state, clientId).pending
+      .filter((item) => item.exerciseId === proposal.exerciseId && item.dayId === proposal.dayId && !getProposalTarget(clientId, item));
+    stale.forEach((item) => { decisions = proposalsApi.decide(decisions, { key: item.key, clientId, status: 'dismissed' }); });
+    setStudentProposals(decisions);
+    const dismissedText = stale.length ? ` y ${stale.length} más ${stale.length === 1 ? 'descartada' : 'descartadas'}` : '';
+    clientUi.proposalsNote = { clientId, text: `✓ Aprobada: ${proposalsApi.approveText(proposal)}${dismissedText ? ` Y ${stale.length} más ${stale.length === 1 ? 'descartada' : 'descartadas'} (ya no aplicaban).` : ''}` };
+    fichaToast(`${getGroupShortName(clientId)}: aprobada${dismissedText}. ${proposalsApi.approveText(proposal)}${getGroupPublishReminder(clientId)}`);
+    renderClients();
+  }
+
+  function rejectStudentProposal(clientId, key) {
+    if (!proposalsApi) {
+      return;
+    }
+    clientUi.proposalsNote = null;
+    setStudentProposals(proposalsApi.decide(state.trainingsV08?.studentProposals, { key, clientId, status: 'rejected' }));
+    fichaToast(`${getGroupShortName(clientId)}: quedó solo el registro de ese día.`);
+    renderClients();
   }
 
   function closeClientForm() {
@@ -11229,6 +11403,7 @@
       closeClientForm();
     }
     clientUi.detailId = clientId;
+    clientUi.proposalsNote = null;
     clientUi.folds = foldKey ? { [foldKey]: true } : {};
     clientUi.menuId = '';
     clientUi.coachMsgOpenId = '';
@@ -15383,6 +15558,17 @@
         fichaToast(`${getGroupShortName(clientId)}: quedó Inactivo.`);
       }
       renderClients();
+      return;
+    }
+    // v0.9.69 · Propuestas del alumno.
+    const proposalApprove = target.closest('[data-proposal-approve]');
+    if (proposalApprove) {
+      approveStudentProposal(proposalApprove.getAttribute('data-client-id'), proposalApprove.getAttribute('data-proposal-approve'));
+      return;
+    }
+    const proposalReject = target.closest('[data-proposal-reject]');
+    if (proposalReject) {
+      rejectStudentProposal(proposalReject.getAttribute('data-client-id'), proposalReject.getAttribute('data-proposal-reject'));
       return;
     }
     const fichaReactivate = target.closest('[data-ficha-reactivate]');
