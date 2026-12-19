@@ -152,6 +152,16 @@ Guarda primero en localStorage y sincroniza con Supabase (coach_state + tablas d
   status approved|rejected|expired|dismissed, decidedAt, overrideId? }] (sube con trainingsV08, nunca se publica). Más de 10
   pendientes por alumno: las más viejas "vencidas" (se guardan al traer registros). SQL listo SIN correr:
   supabase/b6_propuestas.sql (+ _deshacer, b6_prueba_propuestas.sql 27 pruebas). Lo prueba pw-propuestas.
+  v0.9.70 (pasos 5 y 6, app del alumno; b6 ya corrido en el proyecto real): solo con can_self_log, fuera de "Vista
+  alumno" y del entrenamiento libre (canPropose en student-view.js). "+ Serie extra" bajo sus series (máx. 2 = MAX_EXTRA
+  de self-log-core; validateExercise(..., { extra: true }); fila "Serie extra · propuesta"). "↺ Cambiar ejercicio" (sin
+  series anotadas): galería publicada de la misma zona (proposals-core swapCandidates, con imagen); al elegir, la pantalla
+  dice "Propuesta: en vez de X" ("Volver a X" hasta anotar) y las series suben con exercise_id = id de la galería y
+  swap_for. El cambio sin series vive en valhalla_swaps:<cuenta> (10 días, fuera del estado); lo anotado (swap_for en
+  la base o la cola) manda. Rechazo de la base a una propuesta = "Tu coach aún no activa esto" (describeUploadError
+  { proposal }) y lo anotado queda. Resumen: "Enviaste N propuestas a tu coach". Con propuestas no se salta solo al
+  terminar las series planificadas (del ejercicio ni del día): tarjeta "✓ Listo" (renderExerciseDone) con "+ Serie extra"
+  arriba y botón grande "Siguiente: X ▶" / "Ver resumen ✓"; sin can_self_log, como antes. Lo prueba pw-propuestas-alumno.
 - student-messages-core.js — v0.9.56: mensajes de la vista del alumno (máximo 2 en Hoy: coach, récord del último día,
   semana completa = días entrenados ≥ días con ejercicios del programa, racha 2/4/8; en Ejercicio: subió kg / reps /
   mismo peso) y saludo con el primer nombre. client.coachMessage (≤140) sube en coach_state y se publica en

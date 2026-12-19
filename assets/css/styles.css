@@ -5630,3 +5630,16 @@ body.sv-preview-open { overflow: hidden; }
 .client-proposal-actions button { flex: 1 1 0; min-height: 44px; }
 .client-proposal-actions button:disabled { opacity: 0.45; }
 .client-proposals-note { margin: 0; font-size: 0.85rem; font-weight: 700; color: var(--ok, #2fbf71); }
+
+/* v0.9.70 · Propuestas del alumno (serie extra y cambio de ejercicio) */
+.sv-proposal-tag { display: inline-block; margin-top: 2px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--sv-accent); color: var(--sv-accent); font-size: 0.72rem; font-weight: 700; line-height: 1.5; }
+.sv-proposal-line { margin: 4px 0 8px; padding: 8px 12px; border-radius: 12px; border: 1px dashed var(--sv-accent); color: var(--sv-accent); font-weight: 700; overflow-wrap: anywhere; }
+.sv-log-row[data-sv-extra] { border-style: dashed; }
+.sv-extra-add, .sv-swap-open { margin-top: 8px; }
+.sv-swap-picker { margin: 8px 0; }
+.sv-proposals-sent { margin: 0 0 12px; padding: 10px 12px; border-radius: 12px; background: rgba(255, 204, 26, 0.1); color: var(--sv-accent); font-weight: 700; text-align: center; }
+
+/* v0.9.70: ejercicio terminado (con propuestas): "✓ Listo" y botón grande Siguiente / Ver resumen. */
+.sv-ex-done { margin-top: 14px; padding: 14px; border: 1px solid rgba(46, 204, 113, .45); border-radius: 14px; background: rgba(46, 204, 113, .08); display: grid; gap: 10px; }
+.sv-ex-done-title { margin: 0; font-weight: 700; }
+.sv-ex-done .sv-next { width: 100%; min-height: 52px; }

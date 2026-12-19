@@ -228,6 +228,66 @@
     return `De aquí en adelante ${proposal.exerciseName} con ${total} series.`;
   }
 
+  // ---- App del alumno (v0.9.70) ----
+  // Galería publicada (data.library: id, name, muscle, image) de la misma zona que el ejercicio
+  // publicado (primaryMuscle / secondaryMuscles). Sin el propio ejercicio. Por nombre.
+  function swapCandidates(library, exercise) {
+    const own = String(exercise?.libraryId || '');
+    return list(library)
+      .filter((item) => item && item.id && item.id !== own && item.name && sameZone(item, exercise, []))
+      .sort((a, b) => String(a.name).localeCompare(String(b.name), 'es'));
+  }
+
+  // Cambio elegido sin series: vive en el teléfono (valhalla_swaps:<cuenta>), por programa, fecha,
+  // día y ejercicio reemplazado. Lo anotado (swap_for en la base o en la cola) manda.
+  const SWAP_PREFIX = 'valhalla_swaps:';
+  const SWAP_KEEP_DAYS = 10;
+
+  function swapKey(assignmentId, date, dayId, exerciseId) {
+    return [assignmentId, date, dayId, exerciseId].join('|');
+  }
+
+  function readSwaps(storage, userId) {
+    if (!userId) return {};
+    try {
+      const parsed = JSON.parse(storage.getItem(SWAP_PREFIX + userId) || 'null');
+      return parsed && typeof parsed === 'object' && parsed.swaps && typeof parsed.swaps === 'object' ? parsed.swaps : {};
+    } catch (error) {
+      return {};
+    }
+  }
+
+  // Guarda (y olvida lo de hace más de 10 días). today: AAAA-MM-DD.
+  function writeSwaps(storage, userId, swaps, today) {
+    if (!userId) return false;
+    const limit = new Date(`${today}T12:00:00Z`);
+    limit.setUTCDate(limit.getUTCDate() - SWAP_KEEP_DAYS);
+    const min = limit.toISOString().slice(0, 10);
+    const kept = {};
+    Object.keys(swaps || {}).forEach((key) => {
+      const date = key.split('|')[1] || '';
+      if (date >= min && swaps[key]) kept[key] = swaps[key];
+    });
+    try {
+      storage.setItem(SWAP_PREFIX + userId, JSON.stringify({ version: 1, swaps: kept }));
+      return true;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  // Cambios ya anotados en esa fecha (base y cola, sin los rechazados): { 'dayId|exerciseId': libraryId }.
+  function swapsFromSets({ assignmentId, date, setRows = [], outbox = [] }) {
+    const out = {};
+    list(setRows).forEach((row) => {
+      if (row && row.swap_for && row.assignment_id === assignmentId && row.session_date === date) out[`${row.day_id}|${row.swap_for}`] = row.exercise_id;
+    });
+    list(outbox).forEach((item) => {
+      if (item && item.swapFor && item.status !== 'rejected' && item.assignmentId === assignmentId && item.sessionDate === date) out[`${item.dayId}|${item.swapFor}`] = item.exerciseId;
+    });
+    return out;
+  }
+
   const api = {
     MAX_EXTRA,
     MAX_PENDING,
@@ -246,7 +306,13 @@
     withExpired,
     view,
     describe,
-    approveText
+    approveText,
+    SWAP_PREFIX,
+    swapCandidates,
+    swapKey,
+    readSwaps,
+    writeSwaps,
+    swapsFromSets
   };
   if (typeof window !== 'undefined') {
     window.VALHALLA = window.VALHALLA || {};

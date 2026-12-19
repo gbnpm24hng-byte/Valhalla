@@ -53,9 +53,13 @@
     return [assignmentId, sessionDate, dayId, exerciseId, setType, setNumber].join('|');
   }
 
+  // v0.9.70: hasta 2 series extra (propuesta del alumno, b6_propuestas.sql): S número sets+1 y sets+2.
+  const MAX_EXTRA = 2;
+
   // Revisa lo escrito en un ejercicio. rows: [{ setType, setNumber, weightText, repsText, rirText }].
   // Devuelve los errores (en español) y las series con dato listas para guardar.
-  function validateExercise(exercise, rows) {
+  // options.extra: acepta también las series extra (S hasta sets + 2).
+  function validateExercise(exercise, rows, options = {}) {
     const errors = [];
     const effective = plannedEffectiveSets(exercise);
     const approximations = plannedApproximations(exercise);
@@ -65,7 +69,7 @@
     const entries = [];
     for (const row of rows || []) {
       const label = `${row.setType === 'A' ? 'Aproximación' : 'Serie'} ${row.setNumber}`;
-      const limit = row.setType === 'A' ? approximations : effective;
+      const limit = row.setType === 'A' ? approximations : effective + (options.extra ? MAX_EXTRA : 0);
       if ((row.setType !== 'A' && row.setType !== 'S') || !Number.isInteger(row.setNumber) || row.setNumber < 1 || row.setNumber > limit) {
         errors.push(`${label}: no está en tu rutina`);
         continue;
@@ -104,9 +108,16 @@
   }
 
   // Mensaje en español para un error de Supabase al subir una serie.
-  function describeUploadError(error) {
+  // v0.9.70: una propuesta (serie extra o cambio) rechazada por permisos o porque la base no tiene
+  // swap_for = la base sin b6_propuestas.sql: "Tu coach aún no activa esto".
+  const PROPOSAL_OFF = 'Tu coach aún no activa esto. Lo que anotaste sigue aquí.';
+
+  function describeUploadError(error, { proposal = false } = {}) {
     const code = String(error?.code || '');
     const text = String(error?.message || '');
+    if (proposal && (code === '42501' || code === '42703' || code === 'PGRST204' || /row-level security|permission denied|swap_for/i.test(text))) {
+      return PROPOSAL_OFF;
+    }
     if (code === '42501' || /row-level security|permission denied|B3_SERIE_BLOQUEADA/i.test(text)) {
       return 'La base no aceptó esta serie: puede que tu entrenador ya la haya corregido, que la fecha sea de hace más de 3 días o que el ejercicio ya no esté en tu rutina. Tus datos siguen aquí.';
     }
@@ -165,6 +176,9 @@
         weight: entry.weight,
         reps: entry.reps,
         rir: entry.rir,
+        // v0.9.70: propuesta del alumno ('extra' o 'swap') y, en un cambio, el ejercicio reemplazado.
+        ...(entry.proposal || base.proposal ? { proposal: entry.proposal || base.proposal } : {}),
+        ...(base.swapFor ? { swapFor: base.swapFor } : {}),
         status: 'pending',
         error: '',
         updatedAt: now.toISOString()
@@ -197,7 +211,9 @@
       weight: item.weight,
       reps: item.reps,
       rir: item.rir,
-      completed: true
+      completed: true,
+      // v0.9.70: solo un cambio de ejercicio manda swap_for (las demás filas, igual que antes).
+      ...(item.swapFor ? { swap_for: item.swapFor } : {})
     };
   }
 
@@ -208,6 +224,8 @@
     MAX_DAYS_BACK,
     OUTBOX_PREFIX,
     CONFLICT_COLUMNS,
+    MAX_EXTRA,
+    PROPOSAL_OFF,
     parseDecimal,
     chileToday,
     shiftDate,

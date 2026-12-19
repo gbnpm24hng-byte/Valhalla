@@ -20,6 +20,11 @@
     return window.VALHALLA.routineChoice || null;
   }
   // v0.9.59: "Entrenamiento libre" (free-training-core.js). Sin el módulo, no aparece.
+  // v0.9.70: propuestas del alumno (serie extra y cambio de ejercicio).
+  function proposalsApi() {
+    return window.VALHALLA.proposalsCore || null;
+  }
+
   function freeApi() {
     return window.VALHALLA.freeTraining || null;
   }
@@ -107,7 +112,16 @@
     }
     const { client_id: clientId, owner_id: ownerId } = link.data;
     const canSelfLog = link.data.can_self_log === true;
-    const [programs, progress, sets] = await Promise.all([
+    // v0.9.70: swap_for (cambio de ejercicio) existe con b6_propuestas.sql; sin la columna se vuelve
+    // a pedir sin ella (como antes).
+    const SET_COLUMNS = 'assignment_id, session_date, day_id, exercise_id, set_type, set_number, weight, reps, rir, auth_user_id, updated_at';
+    const readSets = (columns) => withTimeout(
+      client.from('student_sets').select(columns)
+        .eq('owner_id', ownerId).eq('client_id', clientId)
+        .order('session_date', { ascending: false }).limit(500),
+      TIMED_OUT
+    );
+    const [programs, progress, firstSets] = await Promise.all([
       withTimeout(
         client.from('student_programs').select('assignment_id, title, data, published_at')
           .eq('owner_id', ownerId).eq('client_id', clientId).eq('active', true)
@@ -121,16 +135,10 @@
         TIMED_OUT
       ),
       // Sus series ya registradas (por él o corregidas por el entrenador), solo si puede registrar.
-      canSelfLog
-        ? withTimeout(
-          client.from('student_sets')
-            .select('assignment_id, session_date, day_id, exercise_id, set_type, set_number, weight, reps, rir, auth_user_id, updated_at')
-            .eq('owner_id', ownerId).eq('client_id', clientId)
-            .order('session_date', { ascending: false }).limit(500),
-          TIMED_OUT
-        )
-        : Promise.resolve({ data: [] })
+      canSelfLog ? readSets(`${SET_COLUMNS}, swap_for`) : Promise.resolve({ data: [] })
     ]);
+    const missingSwap = (error) => /swap_for/.test(String(error?.message || '')) || ['42703', 'PGRST204'].includes(String(error?.code || ''));
+    const sets = firstSets.error && missingSwap(firstSets.error) ? await readSets(SET_COLUMNS) : firstSets;
     if (programs.error || progress.error || sets.error) {
       const failed = programs.error ? programs : progress.error ? progress : sets;
       return { error: true, unavailable: unavailable(failed) };
@@ -620,7 +628,9 @@
     if (!free) return exerciseId === exercise.id;
     const memo = ctx.setExercise || (ctx.setExercise = new Map());
     const key = `${assignmentId}|${dayId}|${exerciseId}`;
-    if (!memo.has(key)) memo.set(key, free.exerciseForSet(ctx.programs, assignmentId, dayId, exerciseId));
+    // v0.9.70: un cambio de ejercicio va con exercise_id = id de la galería en un día del programa.
+    if (!memo.has(key)) memo.set(key, free.exerciseForSet(ctx.programs, assignmentId, dayId, exerciseId)
+      || (free.isFreeDayId(dayId) ? null : free.exerciseForSet(ctx.programs, assignmentId, free.DAY_ID, exerciseId)));
     const target = memo.get(key);
     if (!target) return exerciseId === exercise.id && !free.isFreeDayId(dayId);
     return target === exercise || (exerciseId === exercise.id && Boolean(exercise.free) === free.isFreeDayId(dayId)) || free.sameExercise(target, exercise);
@@ -744,7 +754,9 @@
   const logState = {
     container: null, cache: null, userId: '', date: '', timer: null, flushing: false, listening: false, offline: false, preview: false,
     screen: 'today', assignmentId: '', dayId: '', exerciseId: '', feelKey: '', dayPanel: false, confirmDayId: '',
-    freePicker: false, freeQuery: '', freeZone: ''
+    freePicker: false, freeQuery: '', freeZone: '',
+    // v0.9.70: series extra abiertas (sin anotar) por ejercicio y la lista "Cambiar ejercicio" abierta.
+    extraOpen: {}, swapPicker: ''
   };
 
   function buildContext(cache) {
@@ -803,11 +815,149 @@
         || days.find((item) => (item.exercises || []).length) || days[0] || null;
       logState.dayId = day?.id || '';
     }
+    // v0.9.70: el ejercicio que el alumno cambió (propuesta) ocupa el lugar del original.
+    if (day && !day.free) {
+      day = applySwaps(ctx, program, day);
+    }
     const exercises = day?.exercises || [];
     // La pantalla de un ejercicio recorre solo ejercicios (el circuito se ve y se anota en "Hoy").
     const steps = exercises.filter((item) => !isCircuit(item));
     const exerciseIndex = Math.max(steps.findIndex((item) => item.id === logState.exerciseId), 0);
     return { program, days, day, exercises, steps, exerciseIndex, exercise: steps[exerciseIndex] || null, done, suggestedId: suggested?.id || '', freeAvailable };
+  }
+
+  // ---------------------------------------------------------------------------
+  // v0.9.70 · Propuestas: serie extra y cambio de ejercicio (solo con can_self_log)
+  // ---------------------------------------------------------------------------
+
+  // ¿Puede proponer en este día? Puede anotar, no es el libre ni la vista del entrenador.
+  function canPropose(ctx, day) {
+    return Boolean(ctx.canLog && !logState.preview && proposalsApi() && day && !day.free);
+  }
+
+  // Ejercicio de la galería en lugar del original: lleva sus series y reps; anota con swap_for.
+  function swapExercise(item, original) {
+    const exercise = freeApi().toExercise(item, selfLog.plannedEffectiveSets(original) || 1);
+    delete exercise.free;
+    return Object.assign(exercise, {
+      repMin: original.repMin ?? null,
+      repMax: original.repMax ?? null,
+      restSeconds: original.restSeconds,
+      swapFor: original.id,
+      swapForName: original.name || 'Ejercicio',
+      ...(original.blockId ? { blockId: original.blockId } : {})
+    });
+  }
+
+  function applySwaps(ctx, program, day) {
+    const api = proposalsApi();
+    const free = freeApi();
+    if (!canPropose(ctx, day) || !free) return day;
+    const library = free.libraryOf(program);
+    if (!library.length) return day;
+    const fromSets = api.swapsFromSets({ assignmentId: program.assignment_id, date: ctx.date, setRows: ctx.setRows, outbox: ctx.outbox });
+    const stored = api.readSwaps(localStorage, ctx.userId);
+    let changed = false;
+    const exercises = (day.exercises || []).map((exercise) => {
+      if (!exercise || isCircuit(exercise)) return exercise;
+      const libraryId = fromSets[`${day.id}|${exercise.id}`] || stored[api.swapKey(program.assignment_id, ctx.date, day.id, exercise.id)];
+      const item = libraryId ? library.find((entry) => entry.id === libraryId) : null;
+      if (!item) return exercise;
+      changed = true;
+      return swapExercise(item, exercise);
+    });
+    return changed ? { ...day, exercises } : day;
+  }
+
+  function extraKey(ctx, dayId, exerciseId) {
+    return `${ctx.assignmentId}|${ctx.date}|${dayId}|${exerciseId}`;
+  }
+
+  // Series extra a la vista: las ya anotadas (o en la cola) y las abiertas con "+ Serie extra".
+  function extraRowsShown(ctx, dayId, exercise) {
+    const planned = selfLog.plannedEffectiveSets(exercise);
+    let logged = 0;
+    for (let n = 1; n <= selfLog.MAX_EXTRA; n += 1) {
+      if (setState(ctx, rowKey(ctx, dayId, exercise.id, 'S', planned + n)).status) logged = n;
+    }
+    return Math.min(selfLog.MAX_EXTRA, Math.max(logged, Number(logState.extraOpen[extraKey(ctx, dayId, exercise.id)]) || 0));
+  }
+
+  // Propuestas anotadas en el día (series extra de un ejercicio = 1; un cambio con series = 1).
+  function proposalsSent(ctx, day) {
+    if (!canPropose(ctx, day)) return 0;
+    return (day.exercises || []).filter(loggable).filter((exercise) => {
+      const planned = selfLog.plannedEffectiveSets(exercise);
+      const numbers = exercise.swapFor
+        ? Array.from({ length: planned + selfLog.MAX_EXTRA }, (_, index) => index + 1)
+        : Array.from({ length: selfLog.MAX_EXTRA }, (_, index) => planned + index + 1);
+      return numbers.some((n) => DONE.has(setState(ctx, rowKey(ctx, day.id, exercise.id, 'S', n)).status));
+    }).length;
+  }
+
+  // Lista "Cambiar ejercicio": la galería publicada de la misma zona, con imagen.
+  function renderSwapPicker(ctx, selection, exercise) {
+    const free = freeApi();
+    const map = muscleMap();
+    const images = window.VALHALLA.exerciseImages || null;
+    const used = new Set((selection.day.exercises || []).map((item) => item.id));
+    const items = proposalsApi().swapCandidates(free.libraryOf(selection.program), exercise).filter((item) => !used.has(item.id));
+    const list = items.map((item) => {
+      const image = images ? images.imageFor({ image: item.image, name: item.name }, null) : null;
+      const zones = free.itemZones(item, map);
+      return `<li><button type="button" class="sv-free-option" data-sv-swap-pick="${escapeHtml(item.id)}">
+          <span class="sv-free-thumb">${image ? images.imgHtml(image) : '<span class="sv-free-thumb-empty" aria-hidden="true"></span>'}</span>
+          <span class="sv-free-text"><strong>${escapeHtml(item.name)}</strong>${map && zones.length ? `<span class="sv-meta">${escapeHtml(map.joinLabels(zones))}</span>` : ''}</span>
+          <span class="sv-free-mark" aria-hidden="true">↺</span>
+        </button></li>`;
+    }).join('');
+    return `
+      <div class="sv-free-picker sv-swap-picker" data-sv-swap-picker>
+        <div class="sv-free-picker-head">
+          <p class="sv-free-picker-title">Cambiar ${escapeHtml(exercise.name || 'ejercicio')}</p>
+          <button type="button" class="sv-day-change" data-sv-swap-cancel>Cancelar</button>
+        </div>
+        <p class="sv-meta">Misma zona del cuerpo. Tu coach lo verá como propuesta.</p>
+        ${items.length ? `<ul class="sv-free-list" data-sv-swap-list>${list}</ul>` : '<p class="sv-meta" data-sv-swap-empty>No hay ejercicios de la misma zona en tu galería.</p>'}
+      </div>`;
+  }
+
+  function hasSwapCandidates(selection, exercise) {
+    const free = freeApi();
+    const used = new Set((selection.day.exercises || []).map((item) => item.id));
+    return proposalsApi().swapCandidates(free.libraryOf(selection.program), exercise).some((item) => !used.has(item.id));
+  }
+
+  function chooseSwap(libraryId) {
+    const cache = logState.cache;
+    const api = proposalsApi();
+    if (!cache || !api) return;
+    const ctx = buildContext(cache);
+    const selection = resolveSelection(ctx, cache.programs || []);
+    const original = (selection.day?.exercises || []).find((item) => item.id === logState.swapPicker);
+    if (!original || original.swapFor) return;
+    const swaps = api.readSwaps(localStorage, ctx.userId);
+    swaps[api.swapKey(selection.program.assignment_id, ctx.date, selection.day.id, original.id)] = libraryId;
+    api.writeSwaps(localStorage, ctx.userId, swaps, ctx.dates[0]);
+    logState.swapPicker = '';
+    logState.exerciseId = libraryId;
+    rerenderLog({ scrollTop: true });
+  }
+
+  // "Volver a Sentadilla": solo mientras el cambio no tenga series anotadas.
+  function undoSwap() {
+    const cache = logState.cache;
+    const api = proposalsApi();
+    if (!cache || !api) return;
+    const ctx = buildContext(cache);
+    const selection = resolveSelection(ctx, cache.programs || []);
+    const exercise = selection.exercise;
+    if (!exercise?.swapFor) return;
+    const swaps = api.readSwaps(localStorage, ctx.userId);
+    delete swaps[api.swapKey(selection.program.assignment_id, ctx.date, selection.day.id, exercise.swapFor)];
+    api.writeSwaps(localStorage, ctx.userId, swaps, ctx.dates[0]);
+    logState.exerciseId = exercise.swapFor;
+    rerenderLog({ scrollTop: true });
   }
 
   // ---------------------------------------------------------------------------
@@ -1015,6 +1165,7 @@
               ${zoneTag ? `<span class="sv-zone-tag" data-sv-zone-tag>${escapeHtml(zoneTag)}</span>` : ''}
               <strong>${memberLabel ? `<span class="sv-member-label" data-sv-member-label>${escapeHtml(memberLabel)}</span> ` : ''}${escapeHtml(exercise.name || 'Ejercicio')}${videoFor(exercise) ? ' <span class="sv-video-mark" data-sv-video-mark role="img" aria-label="Tiene video">▶</span>' : ''}</strong>
               <span class="sv-meta">${escapeHtml(memberLabel && isTimed(exercise) ? `${Number(exercise.durationSeconds) || '—'} s` : memberLabel ? exerciseScheme(exercise).replace(/^\d+ × /, '') : exerciseScheme(exercise))}</span>
+              ${exercise.swapFor ? `<span class="sv-proposal-tag" data-sv-swap-tag>Propuesta · en vez de ${escapeHtml(exercise.swapForName)}</span>` : ''}
             </span>
             ${progress ? `<span class="sv-ex-progress${complete ? ' is-complete' : ''}" data-sv-progress>${complete ? '<span class="sv-check" aria-label="Completo">✓</span>' : `${progress.done}/${progress.planned}`}</span>` : ''}
           </button>
@@ -1249,7 +1400,7 @@
   // Pantalla de un ejercicio
   // ---------------------------------------------------------------------------
 
-  function renderLogRow(ctx, dayId, exercise, setType, setNumber, last, isLastEffective) {
+  function renderLogRow(ctx, dayId, exercise, setType, setNumber, last, isLastEffective, extra = false) {
     const key = rowKey(ctx, dayId, exercise.id, setType, setNumber);
     const state = setState(ctx, key);
     const locked = state.status === 'coach';
@@ -1272,11 +1423,12 @@
         ${stepper('reps', 'repeticiones', 1, values.reps, 'numeric')}`;
     return `
       <div class="sv-log-row${timed ? ' sv-log-row--time' : ''}${done ? ' is-saved' : ''}${state.status === 'rejected' ? ' is-rejected' : ''}" data-set-type="${setType}"${timed ? ' data-timed' : ''} data-set-number="${setNumber}" data-key="${escapeHtml(key)}"${locked ? ' data-locked' : ''}${isLastEffective ? ' data-last-effective' : ''}
-        data-saved-weight="${escapeHtml(stored ? formatNumber(state.weight) : '')}" data-saved-reps="${escapeHtml(stored ? formatNumber(state.reps) : '')}" data-saved-rir="${escapeHtml(state.rir ?? '')}" data-status="${state.status}">
+        ${extra ? 'data-sv-extra ' : ''}data-saved-weight="${escapeHtml(stored ? formatNumber(state.weight) : '')}" data-saved-reps="${escapeHtml(stored ? formatNumber(state.reps) : '')}" data-saved-rir="${escapeHtml(state.rir ?? '')}" data-status="${state.status}">
         <span class="sv-set-label">${setType}${setNumber}</span>
         ${fields}
         <button type="button" class="sv-check-btn" data-sv-check aria-label="Guardar ${label.toLowerCase()}"${locked ? ' disabled' : ''}>✓</button>
         <div class="sv-row-foot">
+          ${extra ? '<span class="sv-proposal-tag" data-sv-extra-tag>Serie extra · propuesta</span>' : ''}
           <span class="sv-log-status" data-status="${state.status}">${escapeHtml(STATUS_TEXT[state.status] || '')}</span>
           ${feel ? `<span class="sv-feel-tag" data-sv-feel-tag>Se sintió: ${feel}</span>` : ''}
           <span class="sv-record hidden" data-sv-record></span>
@@ -1306,6 +1458,31 @@
         <div class="sv-feel-options">
           ${FEEL_OPTIONS.map((option) => `<button type="button" class="sv-feel-btn" data-sv-feel="${option.rir}"><strong>${option.label}</strong><span>${option.hint}</span></button>`).join('')}
         </div>
+      </div>`;
+  }
+
+  // v0.9.70: con propuestas (can_self_log), al terminar las series planificadas de un ejercicio no se salta
+  // solo: queda la tarjeta "✓ Listo" (con "+ Serie extra" arriba) y un botón grande "Siguiente: …" o
+  // "Ver resumen". El siguiente = el primero sin terminar después de este (vuelve al principio).
+  function renderExerciseDone(ctx, selection, exercise) {
+    const { day } = selection;
+    if (!canPropose(ctx, day) || !loggable(exercise)) return '';
+    const progress = exerciseProgress(ctx, day.id, exercise);
+    if (progress.done < progress.planned) return '';
+    let button = '';
+    if (dayComplete(ctx, day)) {
+      button = '<button type="button" class="sv-next" data-sv-summary data-sv-done-next>Ver resumen ✓</button>';
+    } else {
+      const steps = selection.steps || selection.exercises || [];
+      const start = steps.findIndex((item) => item.id === exercise.id);
+      const ordered = steps.slice(start + 1).concat(steps.slice(0, Math.max(start, 0)));
+      const pending = ordered.find((item) => loggable(item) && exerciseProgress(ctx, day.id, item).done < selfLog.plannedEffectiveSets(item));
+      if (pending) button = `<button type="button" class="sv-next" data-sv-open="${escapeHtml(pending.id || '')}" data-sv-done-next>Siguiente: ${escapeHtml(pending.name || 'Ejercicio')} ▶</button>`;
+    }
+    return `
+      <div class="sv-ex-done" data-sv-ex-done>
+        <p class="sv-ex-done-title">✓ Listo: ${escapeHtml(plural(progress.planned, 'serie', 'series'))}</p>
+        ${button}
       </div>`;
   }
 
@@ -1352,12 +1529,21 @@
         return html + (feelRow === key ? renderFeelPanel(key) : '');
       }).join('');
       const approxRows = Array.from({ length: approximations }, (_, index) => renderLogRow(ctx, day.id, exercise, 'A', index + 1, null, false)).join('');
+      // v0.9.70: hasta 2 series extra (propuesta), solo con kilos y reps.
+      const proposing = canPropose(ctx, day) && !timed;
+      const extraShown = proposing ? extraRowsShown(ctx, day.id, exercise) : 0;
+      const extraRows = Array.from({ length: extraShown }, (_, index) => renderLogRow(ctx, day.id, exercise, 'S', effective + index + 1, reference.last, false, true)).join('');
+      const extraButton = proposing && extraShown < selfLog.MAX_EXTRA
+        ? `<button type="button" class="sv-ghost sv-wide sv-extra-add" data-sv-extra-add="${escapeHtml(exercise.id)}">+ Serie extra <span class="sv-meta">(propuesta para tu coach)</span></button>`
+        : '';
       body = `
         <div class="sv-log" data-sv-log data-day-id="${escapeHtml(day.id)}" data-exercise-id="${escapeHtml(exercise.id)}" data-prior-record="${reference.record || 0}"${timed ? ' data-timed' : ''}>
           ${timed
             ? '<div class="sv-log-head sv-log-head--time" aria-hidden="true"><span></span><span>segundos</span><span></span></div>'
             : `<div class="sv-log-head" aria-hidden="true"><span></span><span>kg</span><span>${exercise.perSide === true ? 'reps/lado' : 'reps'}</span><span></span></div>`}
           ${rows}
+          ${extraRows}
+          ${extraButton}
           ${approxRows ? `<details class="sv-approx"><summary>Aproximaciones (opcional)</summary><div class="sv-approx-rows">${approxRows}</div></details>` : ''}
           ${exercise.free && effective < freeApi().MAX_SETS ? `<button type="button" class="sv-ghost sv-wide sv-free-add-set" data-sv-free-add-set="${escapeHtml(exercise.id)}">+ Agregar serie</button>` : ''}
           <p class="sv-log-msg hidden" role="alert" data-sv-log-msg></p>
@@ -1365,6 +1551,19 @@
     }
     const total = (selection.steps || exercises).length;
     const video = videoFor(exercise);
+    // v0.9.70: "Propuesta: en vez de Sentadilla" / "Cambiar ejercicio" (misma zona, de la galería).
+    let swapBlock = '';
+    if (canPropose(ctx, day) && loggable(exercise)) {
+      const done = exerciseProgress(ctx, day.id, exercise).done > 0 || extraRowsShown(ctx, day.id, exercise) > 0;
+      if (exercise.swapFor) {
+        swapBlock = `<p class="sv-proposal-line" data-sv-swap-line>Propuesta: en vez de ${escapeHtml(exercise.swapForName)}</p>
+          ${done ? '' : `<button type="button" class="sv-ghost sv-wide" data-sv-swap-undo>Volver a ${escapeHtml(exercise.swapForName)}</button>`}`;
+      } else if (logState.swapPicker === exercise.id) {
+        swapBlock = renderSwapPicker(ctx, selection, exercise);
+      } else if (!done && !isTimed(exercise) && hasSwapCandidates(selection, exercise)) {
+        swapBlock = '<button type="button" class="sv-ghost sv-wide sv-swap-open" data-sv-swap-open>↺ Cambiar ejercicio</button>';
+      }
+    }
     return `
       <section class="sv-screen sv-exercise-screen" data-student-program data-sv-screen="exercise" data-assignment-id="${escapeHtml(program.assignment_id || '')}">
         <div class="sv-ex-top">
@@ -1378,6 +1577,7 @@
         </nav>
         ${blockInfo ? `<p class="sv-block-line" data-sv-block-line>${escapeHtml(`${blockInfo.label} · Superserie · ${plural(blockInfo.rounds, 'vuelta', 'vueltas')}`)}${blockInfo.next ? ` · sigue ${escapeHtml(blockInfo.next)}` : ''}</p>` : ''}
         <h2 class="sv-ex-name">${escapeHtml(exercise.name || 'Ejercicio')}</h2>
+        ${swapBlock}
         ${renderExerciseMuscles(exercise)}
         ${video ? `<a class="sv-video-btn" data-sv-video href="${escapeHtml(video)}" target="_blank" rel="noopener noreferrer">▶ Ver cómo se hace</a>` : ''}
         <p class="sv-meta sv-ex-scheme">${escapeHtml(exerciseScheme(exercise))}${hasValue(exercise.targetWeight) && !timed ? ` · objetivo ${escapeHtml(formatNumber(Number(exercise.targetWeight)))} kg` : ''}${ctx.canLog && plannedFeel(exercise) ? ` · <span data-sv-planned-feel>objetivo: ${escapeHtml(plannedFeel(exercise))}</span>` : ''}</p>
@@ -1385,6 +1585,7 @@
         ${note ? `<p class="sv-note">${escapeHtml(note)}</p>` : ''}
         ${refBox}
         ${body}
+        ${renderExerciseDone(ctx, selection, exercise)}
       </section>`;
   }
 
@@ -1456,7 +1657,10 @@
     let sets = 0;
     let kg = 0;
     (day?.exercises || []).filter(loggable).forEach((exercise) => {
-      const done = exerciseProgress(ctx, day.id, exercise).states.filter((state) => DONE.has(state.status));
+      // v0.9.70: con las series extra anotadas (propuesta).
+      const planned = selfLog.plannedEffectiveSets(exercise);
+      const extraStates = day.free ? [] : Array.from({ length: selfLog.MAX_EXTRA }, (_, index) => setState(ctx, rowKey(ctx, day.id, exercise.id, 'S', planned + index + 1)));
+      const done = exerciseProgress(ctx, day.id, exercise).states.concat(extraStates).filter((state) => DONE.has(state.status));
       if (done.length) exercises += 1;
       sets += done.length;
       done.forEach((state) => {
@@ -1474,12 +1678,14 @@
     const records = findRecords(ctx, allExercises, week);
     const today = records.filter((record) => record.date === ctx.date);
     const rest = records.filter((record) => record.date !== ctx.date);
+    const sent = proposalsSent(ctx, day);
     const recordList = (items) => `<ul class="sv-records">${items.map((record) => `<li><span class="sv-check" aria-hidden="true">✓</span> ${escapeHtml(record.name)} <strong>${escapeHtml(formatNumber(record.weight))} ${record.unit || 'kg'}</strong>${record.date !== ctx.date ? ` <span class="sv-meta">${escapeHtml(formatDate(record.date))}</span>` : ''}</li>`).join('')}</ul>`;
     return `
       <section class="sv-screen sv-summary" data-student-program data-sv-screen="summary" data-assignment-id="${escapeHtml(program.assignment_id || '')}">
         <p class="sv-summary-kicker">¡Hazaña cumplida!</p>
         ${today.length && messagesApi() ? renderMessages([messagesApi().recordMessage(today, ctx.date, ctx.date)].filter(Boolean)) : ''}
         <h2 class="sv-summary-title">${escapeHtml(day?.name || 'Día')} terminado</h2>
+        ${sent ? `<p class="sv-proposals-sent" data-sv-proposals-sent>Enviaste ${sent} ${sent === 1 ? 'propuesta' : 'propuestas'} a tu coach</p>` : ''}
         <div class="sv-stats">
           <div class="sv-stat"><strong data-sv-stat="exercises">${stats.exercises}</strong><span>${stats.exercises === 1 ? 'ejercicio' : 'ejercicios'}</span></div>
           <div class="sv-stat"><strong data-sv-stat="sets">${stats.sets}</strong><span>series</span></div>
@@ -1689,7 +1895,10 @@
       return buildFreeDay(ctx, program).exercises.find((item) => item.id === exerciseId) || null;
     }
     const day = (program?.data?.days || []).find((item) => item.id === dayId);
-    return (day?.exercises || []).find((item) => item.id === exerciseId) || null;
+    const found = (day?.exercises || []).find((item) => item.id === exerciseId) || null;
+    if (found || !day || !program) return found;
+    // v0.9.70: el ejercicio que el alumno eligió en lugar de otro (propuesta).
+    return (applySwaps(buildContext(cache), program, day).exercises || []).find((item) => item.id === exerciseId) || null;
   }
 
   function showFormMessage(form, text, tone) {
@@ -1806,13 +2015,14 @@
     }
     await reviewRowValues(row, exercise);
     const { weightText, repsText } = rowValues(row);
+    const extraOk = !exercise.free && !isTimed(exercise) && Boolean(proposalsApi());
     const { errors, entries } = selfLog.validateExercise(exercise, [{
       setType: row.getAttribute('data-set-type'),
       setNumber: Number(row.getAttribute('data-set-number')),
       weightText,
       repsText,
       rirText: rir === null || rir === undefined ? '' : String(rir)
-    }]);
+    }], { extra: extraOk });
     if (errors.length) {
       showFormMessage(form, errors.join(' · '), 'bad');
       return;
@@ -1821,10 +2031,19 @@
       showFormMessage(form, row.hasAttribute('data-timed') ? 'Escribe los segundos de esta serie.' : 'Escribe el peso o las repeticiones de esta serie.', 'bad');
       return;
     }
-    const base = { ownerId: cache.ownerId, clientId: cache.clientId, assignmentId, sessionDate: logState.date, dayId, exerciseId };
+    // v0.9.70: propuesta = serie extra (más que las del programa) o serie de un cambio (swap_for).
+    const extraSet = row.getAttribute('data-set-type') === 'S' && Number(row.getAttribute('data-set-number')) > selfLog.plannedEffectiveSets(exercise);
+    const proposal = exercise.swapFor ? 'swap' : extraSet ? 'extra' : '';
+    const base = {
+      ownerId: cache.ownerId, clientId: cache.clientId, assignmentId, sessionDate: logState.date, dayId, exerciseId,
+      ...(proposal ? { proposal } : {}),
+      ...(exercise.swapFor ? { swapFor: exercise.swapFor } : {})
+    };
     const ctxBefore = buildContext(cache);
     const day = (resolveSelection(ctxBefore, cache.programs || [])).day;
     const wasComplete = dayComplete(ctxBefore, day);
+    const progressBefore = exercise && day && loggable(exercise) ? exerciseProgress(ctxBefore, day.id, exercise) : null;
+    const exerciseWasDone = !progressBefore || progressBefore.done >= progressBefore.planned;
     // Solo se manda lo que cambió: una serie ya guardada con los mismos valores no se reenvía.
     const current = selfLog.readOutbox(localStorage, logState.userId);
     const localByKey = new Map(current.map((item) => [item.key, item]));
@@ -1850,6 +2069,8 @@
     row.setAttribute('data-saved-reps', formatNumber(entry.reps));
     row.setAttribute('data-saved-rir', entry.rir ?? '');
     row.setAttribute('data-status', 'pending');
+    // v0.9.70: con una serie anotada ya no se cambia el ejercicio (ni "Volver a …").
+    document.querySelectorAll('[data-sv-swap-open], [data-sv-swap-undo]').forEach((el) => el.remove());
     const feelTag = row.querySelector('[data-sv-feel-tag]');
     if (row.hasAttribute('data-last-effective')) {
       const text = `Se sintió: ${feelFromRir(entry.rir)}`;
@@ -1860,9 +2081,17 @@
     updateRowUi(row);
     showFormMessage(form, 'Guardado en el teléfono. Se sube solo cuando hay conexión.', 'ok');
     flushOutbox();
-    // Al completar todo el día se muestra el resumen.
+    // Al completar todo el día se muestra el resumen. v0.9.70: con propuestas no se salta solo: al
+    // terminar las series planificadas del ejercicio (o del día) aparece la tarjeta "✓ Listo".
     const ctxAfter = buildContext(cache);
-    if (!wasComplete && dayComplete(ctxAfter, resolveSelection(ctxAfter, cache.programs || []).day)) {
+    const dayAfter = resolveSelection(ctxAfter, cache.programs || []).day;
+    if (canPropose(ctxAfter, dayAfter) && exercise && loggable(exercise)) {
+      const progressAfter = exerciseProgress(ctxAfter, dayAfter.id, exercise);
+      if (!exerciseWasDone && progressAfter.done >= progressAfter.planned) {
+        rerenderLog();
+        logState.container?.querySelector('[data-sv-ex-done]')?.scrollIntoView?.({ block: 'center' });
+      }
+    } else if (!wasComplete && dayComplete(ctxAfter, dayAfter)) {
       logState.screen = 'summary';
       rerenderLog({ scrollTop: true });
     }
@@ -1929,7 +2158,7 @@
         } else if (isRetryable(result)) {
           break; // Sin conexión o la base no responde: queda pendiente y se reintenta solo.
         } else {
-          outbox = selfLog.markItem(outbox, item.key, { status: 'rejected', error: selfLog.describeUploadError(result.error) });
+          outbox = selfLog.markItem(outbox, item.key, { status: 'rejected', error: selfLog.describeUploadError(result.error, { proposal: Boolean(item.proposal) }) });
         }
         selfLog.writeOutbox(localStorage, userId, outbox);
         refreshStatuses();
@@ -2050,6 +2279,29 @@
       rerenderLog();
     } else if ((button = pick('[data-sv-share]'))) {
       shareSummary(button);
+    } else if ((button = pick('[data-sv-extra-add]'))) {
+      // v0.9.70: una serie extra más (máximo 2), sin anotar todavía.
+      const ctx = buildContext(logState.cache);
+      const day = resolveSelection(ctx, logState.cache.programs || []).day;
+      const exercise = (day?.exercises || []).find((item) => item.id === button.getAttribute('data-sv-extra-add'));
+      if (exercise) {
+        logState.extraOpen[extraKey(ctx, day.id, exercise.id)] = Math.min(selfLog.MAX_EXTRA, extraRowsShown(ctx, day.id, exercise) + 1);
+        rerenderLog();
+      }
+    } else if ((button = pick('[data-sv-swap-open]'))) {
+      const ctx = buildContext(logState.cache);
+      const selection = resolveSelection(ctx, logState.cache.programs || []);
+      const current = selection.exercise;
+      // Solo si aún no anotó nada en este ejercicio (si no, se vuelve a dibujar sin el botón).
+      logState.swapPicker = current && selection.day && exerciseProgress(ctx, selection.day.id, current).done === 0 ? current.id : '';
+      rerenderLog();
+    } else if ((button = pick('[data-sv-swap-cancel]'))) {
+      logState.swapPicker = '';
+      rerenderLog();
+    } else if ((button = pick('[data-sv-swap-pick]'))) {
+      chooseSwap(button.getAttribute('data-sv-swap-pick'));
+    } else if ((button = pick('[data-sv-swap-undo]'))) {
+      undoSwap();
     }
   }
 
