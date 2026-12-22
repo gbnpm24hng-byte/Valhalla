@@ -167,6 +167,9 @@
   const studentImportUi = {
     running: false,
     lastAutoAt: 0,
+    // v0.9.71: intento automático que no llegó a leer = no cuenta; se reintenta (ver autoImportStudentSets).
+    autoRetries: 0,
+    retryTimer: 0,
     message: '',
     tone: '',
     // Lo nuevo de la última vez que se trajeron registros (solo en memoria; lo muestra Hoy):
@@ -5507,6 +5510,42 @@
 
   // B3.4: al abrir Modo Grupo y al cambiar la fecha se traen los registros de los alumnos
   // (la misma función de "Traer registros"). Sin conexión, Modo Grupo sigue igual.
+  // v0.9.71: "Traer registros" automático (al abrir y al sincronizar, máximo una vez por minuto).
+  // Un intento que no llegó a leer (la nube aún no está lista, sin sesión, error de red o ya hay otro
+  // corriendo) NO cuenta para el minuto: se reintenta cada 2 s (hasta 15 veces) y al volver la conexión.
+  const STUDENT_IMPORT_RETRY_MS = 2000;
+  const STUDENT_IMPORT_RETRY_MAX = 15;
+
+  function scheduleAutoImportRetry() {
+    clearTimeout(studentImportUi.retryTimer);
+    if (studentImportUi.autoRetries >= STUDENT_IMPORT_RETRY_MAX) {
+      return;
+    }
+    studentImportUi.autoRetries += 1;
+    studentImportUi.retryTimer = setTimeout(autoImportStudentSets, STUDENT_IMPORT_RETRY_MS);
+  }
+
+  function autoImportStudentSets() {
+    clearTimeout(studentImportUi.retryTimer);
+    if (Date.now() - studentImportUi.lastAutoAt < STUDENT_IMPORT_AUTO_MS) {
+      return;
+    }
+    if (!cloudReady() || studentImportUi.running) {
+      studentImportUi.lastAutoAt = 0;
+      scheduleAutoImportRetry();
+      return;
+    }
+    studentImportUi.lastAutoAt = Date.now();
+    importStudentSets().then((status) => {
+      if (status === 'ok') {
+        studentImportUi.autoRetries = 0;
+        return;
+      }
+      studentImportUi.lastAutoAt = 0;
+      scheduleAutoImportRetry();
+    });
+  }
+
   function importStudentSetsForGroup() {
     if (!cloudReady()) {
       groupSessionUi.importNotice = GROUP_IMPORT_OFFLINE;
@@ -6706,6 +6745,124 @@
     return defaults.slice(0, requested);
   }
 
+  // ---- v0.9.71: "Publicar a todos" (Hoy y Programas) ----
+  // Misma publicación que "Publicar al alumno" de la ficha (publish.js publish), uno por uno. Cuenta
+  // a los activos sin pausa hoy, con cuenta de la app vinculada y algo sin publicar (publish-all-core).
+  const publishAllApi = window.VALHALLA.publishAllCore || null;
+  const publishAllUi = { running: false, index: 0, total: 0, result: null, showFailed: false, lastCount: 0 };
+
+  function getPublishAllCandidates() {
+    const publishApi = window.VALHALLA.publish;
+    const invitesApi = window.VALHALLA.invites;
+    if (!publishAllApi || !publishApi?.statusOf) {
+      return [];
+    }
+    return publishAllApi.pick(getClassClients(getTodayLocalDate()).map((client) => {
+      const assignment = getActiveTrainingAssignment(client.id);
+      return {
+        client,
+        assignment,
+        linked: Boolean(invitesApi?.isLinked?.(client.id)),
+        status: assignment ? publishApi.statusOf(client.id, assignment) : 'unknown'
+      };
+    }));
+  }
+
+  function getPublishAllAvailability() {
+    const publishApi = window.VALHALLA.publish;
+    const session = publishApi?.sessionState ? publishApi.sessionState() : { session: false, loaded: false, loadError: '' };
+    return publishAllApi.availability({
+      online: navigator.onLine !== false,
+      session: session.session,
+      known: session.session && session.loaded,
+      loadError: session.loadError,
+      busy: publishAllUi.running || Boolean(publishApi?.isBusy?.())
+    });
+  }
+
+  function renderPublishAllHtml(where) {
+    if (!publishAllApi || !window.VALHALLA.publish) {
+      return '';
+    }
+    const attrs = `data-publish-all="${where}"`;
+    if (publishAllUi.running) {
+      return `
+        <div class="publish-all is-running" ${attrs} data-publish-all-state="running" role="status">
+          <span class="publish-all-text" data-publish-all-text>${escapeHtml(publishAllApi.progressText(publishAllUi.index, publishAllUi.total))}</span>
+          <button class="primary small" type="button" disabled>Publicando…</button>
+        </div>`;
+    }
+    const result = publishAllUi.result;
+    if (result) {
+      const failed = result.failed || [];
+      const list = failed.length && publishAllUi.showFailed ? `
+          <ul class="publish-all-failed" data-publish-all-failed>${failed.map((item) => `<li data-publish-all-failed-item="${escapeHtml(item.clientId)}">${escapeHtml(item.name)} · ${escapeHtml(item.reason)}</li>`).join('')}</ul>
+          ${result.locked ? '<p class="meta">Hay una versión nueva de la app. Ciérrala y vuelve a abrirla antes de publicar a los demás.</p>' : `<button class="primary small" type="button" data-publish-all-retry ${getPublishAllAvailability().ok ? '' : 'disabled'}>Reintentar ${failed.length === 1 ? 'a 1 alumno' : `a ${failed.length} alumnos`}</button>`}` : '';
+      return `
+        <div class="publish-all ${failed.length ? 'is-warn' : 'is-ok'}" ${attrs} data-publish-all-state="${failed.length ? 'failed' : 'done'}" role="status">
+          <span class="publish-all-text" data-publish-all-text>${escapeHtml(publishAllApi.resultText(result.ok.length, failed.length))}</span>
+          <span class="publish-all-actions">
+            ${failed.length ? `<button class="secondary small" type="button" data-publish-all-view aria-expanded="${publishAllUi.showFailed}">${publishAllUi.showFailed ? 'Ocultar' : 'Ver'}</button>` : ''}
+            <button class="ghost small" type="button" data-publish-all-close aria-label="Cerrar">OK</button>
+          </span>
+          ${list}
+        </div>`;
+    }
+    const availability = getPublishAllAvailability();
+    const session = window.VALHALLA.publish.sessionState?.() || {};
+    // Con lo publicado consultado se cuenta de nuevo; sin conexión queda el último número conocido.
+    if (session.session && session.loaded) {
+      publishAllUi.lastCount = getPublishAllCandidates().length;
+    }
+    const count = publishAllUi.lastCount;
+    if (!count) {
+      return '';
+    }
+    return `
+      <div class="publish-all" ${attrs} data-publish-all-state="${availability.ok ? 'ready' : 'disabled'}" role="status">
+        <span class="publish-all-text" data-publish-all-text>${escapeHtml(publishAllApi.noticeText(count))}</span>
+        <button class="primary small" type="button" data-publish-all-start ${availability.ok ? '' : 'disabled'}>Publicar a todos</button>
+        ${availability.ok ? '' : `<small class="publish-all-reason" data-publish-all-reason>${escapeHtml(availability.reason)}</small>`}
+      </div>`;
+  }
+
+  function refreshPublishAll() {
+    [['todayPublishAll', 'today'], ['prPublishAll', 'programs']].forEach(([id, where]) => {
+      const el = document.getElementById(id);
+      if (!el) {
+        return;
+      }
+      const html = renderPublishAllHtml(where);
+      el.innerHTML = html;
+      el.classList.toggle('hidden', !html);
+    });
+  }
+
+  async function runPublishAll(targets) {
+    const publishApi = window.VALHALLA.publish;
+    if (publishAllUi.running || !publishAllApi || !publishApi || !targets.length || !getPublishAllAvailability().ok) {
+      refreshPublishAll();
+      return;
+    }
+    publishAllUi.running = true;
+    publishAllUi.result = null;
+    publishAllUi.showFailed = false;
+    publishAllUi.index = 0;
+    publishAllUi.total = targets.length;
+    const outcome = await publishAllApi.run(targets, (target) => {
+      // Se vuelve a leer la asignación: pudo cambiar mientras tanto.
+      const assignment = getActiveTrainingAssignment(target.clientId);
+      return assignment ? publishApi.publish(target.clientId, assignment.id) : { ok: false, message: 'No se encontró el programa asignado.' };
+    }, (index, total) => {
+      publishAllUi.index = index;
+      publishAllUi.total = total;
+      refreshPublishAll();
+    });
+    publishAllUi.running = false;
+    publishAllUi.result = outcome;
+    refreshPublishAll();
+  }
+
   // ---- v0.9.38: Programas en 3 pantallas ----
   // 1) lista de programas (y la galería en su pestaña), 2) programa abierto, 3) elegir
   // ejercicios de la galería. No hay asistente: cada cambio se guarda al momento en el mismo
@@ -6970,6 +7127,7 @@
   // ---- Pantalla 1: lista ----
   function renderPrList() {
     const root = els.trainingPlanningView;
+    refreshPublishAll();
     const onGallery = programsUi.tab === 'gallery';
     root.querySelectorAll('[data-pr-tab]').forEach((tab) => {
       const active = tab.getAttribute('data-pr-tab') === programsUi.tab;
@@ -13152,6 +13310,7 @@
       newEl.classList.toggle('hidden', !(lastNew && ids.length));
     }
     // v0.9.51: "Nombre: le queda 1 clase" · "Nombre: su pago venció" (alumnos activos).
+    refreshPublishAll();
     const payEl = document.getElementById('todayPaymentNotice');
     if (payEl) {
       const items = periodApi ? (state.clients || [])
@@ -16986,25 +17145,55 @@
     // B3.3: al abrir la app y al sincronizar se traen solos los registros de alumnos
     // (como máximo una vez por minuto; el botón los trae cuando se quiera).
     if (event.detail?.status === 'synced' && Date.now() - studentImportUi.lastAutoAt >= STUDENT_IMPORT_AUTO_MS) {
-      studentImportUi.lastAutoAt = Date.now();
-      importStudentSets();
+      studentImportUi.autoRetries = 0;
+      autoImportStudentSets();
     } else if (event.detail?.status === 'synced') {
       // B3.4: lo que el entrenador dejó pendiente para los alumnos sube al volver la nube.
       flushCoachSets();
     }
   });
-  window.addEventListener('online', () => flushCoachSets());
+  window.addEventListener('online', () => {
+    flushCoachSets();
+    // v0.9.71: si quedó pendiente traer registros (la nube no estaba lista), se intenta ya.
+    if (studentImportUi.lastAutoAt === 0 && studentImportUi.autoRetries > 0) {
+      autoImportStudentSets();
+    }
+    refreshPublishAll();
+  });
+  window.addEventListener('offline', () => refreshPublishAll());
+  // v0.9.71: "Publicar a todos" (Hoy y Programas). Siempre lo dispara el entrenador con el botón.
+  document.addEventListener('click', (event) => {
+    const target = event.target.closest?.('[data-publish-all-start], [data-publish-all-view], [data-publish-all-retry], [data-publish-all-close]');
+    if (!target || target.disabled) {
+      return;
+    }
+    event.preventDefault();
+    if (target.hasAttribute('data-publish-all-start')) {
+      runPublishAll(getPublishAllCandidates().map((item) => ({ clientId: item.client.id, name: getClientDisplayName(item.client) })));
+    } else if (target.hasAttribute('data-publish-all-view')) {
+      publishAllUi.showFailed = !publishAllUi.showFailed;
+      refreshPublishAll();
+    } else if (target.hasAttribute('data-publish-all-retry')) {
+      runPublishAll((publishAllUi.result?.failed || []).map((item) => ({ clientId: item.clientId, name: item.name })));
+    } else {
+      publishAllUi.result = null;
+      publishAllUi.showFailed = false;
+      refreshPublishAll();
+    }
+  });
   document.getElementById('importStudentSetsBtn')?.addEventListener('click', () => importStudentSets({ manual: true }));
   // Indicador "Publicar al alumno" por cliente (publish.js).
   window.addEventListener('valhalla:publish-changed', () => {
     renderClients();
     refreshProgramsPublishState();
+    refreshPublishAll();
   });
   // v0.9.49: invitaciones de alumnos (invites.js) -> se redibuja la ficha abierta.
   window.addEventListener('valhalla:invites-changed', () => {
     if (clientUi.detailId) {
       renderClients();
     }
+    refreshPublishAll();
   });
 
   document.addEventListener('visibilitychange', () => {

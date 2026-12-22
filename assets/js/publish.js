@@ -389,6 +389,11 @@
     return Boolean(ctx.busyClientId);
   }
 
+  // v0.9.71 ("Publicar a todos"): ¿hay sesión de entrenador con conexión y se pudo consultar lo publicado?
+  function sessionState() {
+    return { session: Boolean(ctx.ownerId) && ctx.online, loaded: ctx.loaded, loadError: ctx.loadError };
+  }
+
   // v0.9.52: "Vista alumno" del entrenador. Lee (sin escribir) lo mismo que lee la app del
   // alumno: sus programas activos publicados y su historial publicado. No lee student_sets.
   async function loadPreview(clientId) {
@@ -421,5 +426,5 @@
     }
   }
 
-  window.VALHALLA.publish = { renderStatus, renderPublishedLine, publish, isPublished, statusOf, isBusy, loadPreview };
+  window.VALHALLA.publish = { renderStatus, renderPublishedLine, publish, isPublished, statusOf, isBusy, loadPreview, sessionState };
 })();

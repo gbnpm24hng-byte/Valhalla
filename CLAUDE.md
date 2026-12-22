@@ -14,6 +14,13 @@ Guarda primero en localStorage y sincroniza con Supabase (coach_state + tablas d
   Modo Grupo sin createdAt). Para verificar una carga desde la nube usar syncCore.verifyCloudLoad (lo escrito
   tal cual + lo leído salvo esos campos), nunca comparar dos normalizaciones con compare().identical.
 - publish-core.js, publish.js — "Publicar al alumno" (copia campo por campo desde una lista cerrada).
+- publish-all-core.js — v0.9.71 "Publicar a todos" (Hoy y Programas, arriba de la lista): aviso "N alumnos con cambios
+  sin publicar" = activos sin pausa hoy (getClassClients) con cuenta vinculada (invites.isLinked), programa y estado
+  'pending' o 'never' (publish.statusOf, misma regla que el pie de Programas). Publica uno por uno con publish.publish
+  (la de la ficha; nada más publica): "Publicando 3 de 5…" → "Listo: 5 publicados" o "4 publicados, 1 falló" + Ver
+  (quién y por qué) + "Reintentar" solo esos; "versión nueva de la app" detiene el resto. Sin conexión / sin sesión /
+  consultando: botón desactivado con explicación (publish.sessionState; sin conexión queda el último número). Nunca
+  publica solo. Lo prueba pw-publicar-todos.
 - student-view.js — vista de alumno de solo lectura. v0.9.52: renderPreview = "Vista alumno" del entrenador
   (ficha y Modo Grupo "⋯"): lo publicado leído con publish.loadPreview, encima de la pantalla, franja
   "Así lo ve NOMBRE · Volver", nunca escribe (ni caché, ni cola, ni student_sets). La pantalla vieja #studentTraining se quitó.
@@ -50,6 +57,9 @@ Guarda primero en localStorage y sincroniza con Supabase (coach_state + tablas d
   en student_sets los segundos van en reps) y superseries (day.blocks + blockId, de 2 a 4 seguidos, series = vueltas).
   Todo opcional. Fase 2 (circuitos) = otro type en BLOCK_TYPES. Se carga antes de data.js.
 - student-import-core.js — "Traer registros" (B3.3): junta student_sets en las sesiones sin pisar lo del entrenador.
+  v0.9.71: el automático (app.js autoImportStudentSets, al quedar "sincronizado", máx. 1 por minuto) no cuenta un
+  intento que no llegó a leer (nube no lista, sin sesión, error de red, ya corriendo): reintenta cada 2 s (hasta 15) y
+  al volver la conexión. Lo prueba pw-traer-solo (lecturas que fallan con 57014; supabase-js ya reintenta red y 503).
 - coach-sets-core.js — B3.4: Modo Grupo prellena con lo del alumno; al confirmar escribe en student_sets solo lo
   corregido o no registrado (coach_validated). Lo pendiente vive en valhalla_coach_sets:<cuenta>, fuera del estado.
 - settings-core.js — Ajustes: fecha del último respaldo en valhalla_last_export_at (fuera del estado, no sube a la nube)

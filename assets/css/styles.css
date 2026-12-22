@@ -5643,3 +5643,15 @@ body.sv-preview-open { overflow: hidden; }
 .sv-ex-done { margin-top: 14px; padding: 14px; border: 1px solid rgba(46, 204, 113, .45); border-radius: 14px; background: rgba(46, 204, 113, .08); display: grid; gap: 10px; }
 .sv-ex-done-title { margin: 0; font-weight: 700; }
 .sv-ex-done .sv-next { width: 100%; min-height: 52px; }
+
+/* v0.9.71: "Publicar a todos" (Hoy y Programas). */
+.publish-all { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 0 12px; padding: 12px 14px; border: 1px solid rgba(245, 197, 24, .45); border-radius: 14px; background: rgba(245, 197, 24, .08); }
+.publish-all.is-ok { border-color: rgba(46, 204, 113, .45); background: rgba(46, 204, 113, .08); }
+.publish-all.is-warn { border-color: rgba(231, 76, 60, .5); background: rgba(231, 76, 60, .08); }
+.publish-all-text { flex: 1 1 180px; font-weight: 700; }
+.publish-all button { min-height: 44px; }
+.publish-all-actions { display: flex; gap: 8px; }
+.publish-all-reason { flex-basis: 100%; color: var(--muted, #9a9a9a); }
+.publish-all-failed { flex-basis: 100%; margin: 0; padding-left: 18px; }
+.publish-all-failed + button, .publish-all-failed + .meta { flex-basis: 100%; }
+.publish-all button:disabled { opacity: .45; cursor: not-allowed; }
